@@ -14,6 +14,8 @@ else()
 endif()
 
 option(ENABLE_API "Build API support." ON)
+set(DATUM_SV2_BACKEND "sri" CACHE STRING "Stratum V2 protocol layer: sri (SRI's crates through libsv2_ffi: an installed one, or stratum-mining/sv2-ffi built here with cargo) or c (libsv2, Stratum V2 in C: an installed one, or vincenzopalazzo/libsv2 built here; no Rust, needs libsecp256k1 >= 0.4)")
+set_property(CACHE DATUM_SV2_BACKEND PROPERTY STRINGS sri c)
 
 include(GNUInstallDirs)
 
@@ -33,6 +35,8 @@ add_executable(datum_gateway
 	src/datum_stratum_tests.c
 	src/datum_stratum_dupes_tests.c
 	src/datum_submitblock.c
+	src/datum_sv2.c
+	src/datum_sv2_tests.c
 	src/datum_utils.c
 	src/datum_utils_tests.c
 	src/thirdparty_base58.c
@@ -150,6 +154,175 @@ target_compile_options(datum_gateway
 	${SODIUM_CFLAGS} ${SODIUM_CFLAGS_OTHER}
 )
 
+# Stratum V2: src/datum_sv2.c runs on one of two protocol layers, picked
+# with -DDATUM_SV2_BACKEND (see doc/STRATUM_V2.md).
+#   sri  SRI's Rust crates behind their C API, libsv2_ffi
+#        (stratum-mining/sv2-ffi): an installed one that pkg-config finds
+#        as sv2_ffi, or else a pinned commit of sv2-ffi, which cargo
+#        builds here.
+#   c    libsv2 (vincenzopalazzo/libsv2), Stratum V2 in C, on libsodium
+#        and libsecp256k1 >= 0.4 (ElligatorSwift arrived in 0.4.0): an
+#        installed one that pkg-config finds as libsv2, or else a pinned
+#        commit of libsv2, built here.  No Rust.
+# Both layers take the message records, sv2_msg_*.h, from libsv2's headers.
+
+# datum_fetch_pinned(<owner/repo> <commit> <sha256> <a file it has>
+#                    <cache variable> <what else to try> <dir> <origin>)
+# A library DATUM links before it has a release: the first configure
+# downloads GitHub's archive of the pinned commit, checks it against its
+# SHA-256 and unpacks it in the build directory.  A checkout given in the
+# cache variable is used instead, for a build without network access.
+function(datum_fetch_pinned repo commit sha256 must_have srcdir_var else_hint out_dir out_origin)
+	get_filename_component(name ${repo} NAME)
+	set(${srcdir_var} "" CACHE PATH "A checkout of ${repo} to build instead of downloading it")
+	if(${srcdir_var})
+		get_filename_component(dir "${${srcdir_var}}" ABSOLUTE)
+		set(origin "the checkout in ${dir}")
+	else()
+		set(dir ${CMAKE_CURRENT_BINARY_DIR}/${name}-${commit})
+		set(origin "${repo} ${commit}")
+		if(NOT EXISTS ${dir}/${must_have})
+			set(archive ${dir}.tar.gz)
+			message(STATUS "Downloading ${origin}")
+			file(DOWNLOAD https://github.com/${repo}/archive/${commit}.tar.gz ${archive}
+				INACTIVITY_TIMEOUT 60 STATUS status)
+			list(GET status 0 code)
+			if(NOT code EQUAL 0)
+				list(GET status 1 error)
+				file(REMOVE ${archive})
+				message(FATAL_ERROR
+					"Could not download ${origin}: ${error}. "
+					"To build without it, configure with -D${srcdir_var}=<a checkout of that commit>, ${else_hint}.")
+			endif()
+			file(SHA256 ${archive} got)
+			if(NOT "${got}" STREQUAL "${sha256}")
+				file(REMOVE ${archive})
+				message(FATAL_ERROR "The archive of ${origin} has SHA-256 ${got}, not ${sha256}")
+			endif()
+			execute_process(COMMAND ${CMAKE_COMMAND} -E tar xzf ${archive}
+				WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} RESULT_VARIABLE extract)
+			file(REMOVE ${archive})
+			if(NOT extract EQUAL 0)
+				message(FATAL_ERROR "Could not extract the archive of ${origin}")
+			endif()
+		endif()
+	endif()
+	if(NOT EXISTS ${dir}/${must_have})
+		message(FATAL_ERROR "${dir} has no ${must_have}: ${srcdir_var} must be a checkout of ${repo}")
+	endif()
+	set(${out_dir} ${dir} PARENT_SCOPE)
+	set(${out_origin} ${origin} PARENT_SCOPE)
+endfunction()
+
+# libsv2 v0.1.0, by its commit and the SHA-256 of GitHub's archive of it.
+set(LIBSV2_COMMIT f0c268acf516c96f059e540a2f3e89ca49137954)
+set(LIBSV2_SHA256 e9431b159969e1a2a0f6ecb31e9b53c857bba47c32ea8d0dc6b8b1123ce34960)
+pkg_check_modules(LIBSV2 QUIET libsv2>=0.1.0)
+if(LIBSV2_FOUND)
+	set(LIBSV2_ORIGIN "libsv2 ${LIBSV2_VERSION} from pkg-config")
+	set(LIBSV2_HEADERS ${LIBSV2_INCLUDE_DIRS})
+else()
+	datum_fetch_pinned(vincenzopalazzo/libsv2 ${LIBSV2_COMMIT} ${LIBSV2_SHA256} src/sv2_noise.h DATUM_LIBSV2_SOURCE_DIR
+		"or install libsv2 where pkg-config finds it" LIBSV2_DIR LIBSV2_ORIGIN)
+	set(LIBSV2_HEADERS ${LIBSV2_DIR}/src)
+endif()
+
+if(DATUM_SV2_BACKEND STREQUAL "c")
+	pkg_check_modules(SECP256K1 REQUIRED libsecp256k1>=0.4.0)
+	target_sources(datum_gateway PRIVATE
+		src/sv2/datum_sv2_channel.c
+		src/sv2/datum_sv2_keys.c
+	)
+	# src/sv2 has the gateway's side of the layer, which includes the
+	# gateway's headers from src
+	target_include_directories(datum_gateway PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+	if(LIBSV2_FOUND)
+		target_include_directories(datum_gateway PRIVATE ${LIBSV2_INCLUDE_DIRS})
+		target_link_directories(datum_gateway PUBLIC ${LIBSV2_LIBRARY_DIRS})
+		target_link_libraries(datum_gateway PUBLIC ${LIBSV2_LIBRARIES} ${LIBSV2_LDFLAGS} ${LIBSV2_LDFLAGS_OTHER})
+		target_compile_options(datum_gateway PUBLIC ${LIBSV2_CFLAGS_OTHER})
+	else()
+		add_subdirectory(${LIBSV2_DIR} ${CMAKE_CURRENT_BINARY_DIR}/libsv2 EXCLUDE_FROM_ALL)
+		target_link_libraries(datum_gateway PUBLIC libsv2::sv2)
+	endif()
+	message(STATUS "Stratum V2 protocol layer: libsv2 from ${LIBSV2_ORIGIN}")
+elseif(DATUM_SV2_BACKEND STREQUAL "sri")
+	target_sources(datum_gateway PRIVATE
+		src/sv2_sri/datum_sv2_channel_sri.c
+		src/sv2_sri/sv2_backend_sri.c
+	)
+	# src/sv2_sri goes first: its sv2_noise.h and secp256k1.h stand in for
+	# libsv2's and libsecp256k1's; the message records come from libsv2's
+	# headers and the gateway's headers from src.  No part of libsv2 is
+	# built, and no libsecp256k1 is needed.
+	target_include_directories(datum_gateway PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR}/src/sv2_sri
+		${LIBSV2_HEADERS}
+		${CMAKE_CURRENT_SOURCE_DIR}/src
+	)
+	pkg_check_modules(SV2_FFI QUIET sv2_ffi)
+	if(SV2_FFI_FOUND)
+		message(STATUS "Stratum V2 protocol layer: libsv2_ffi ${SV2_FFI_VERSION} from pkg-config")
+		target_include_directories(datum_gateway PRIVATE ${SV2_FFI_INCLUDE_DIRS})
+		target_link_directories(datum_gateway PUBLIC ${SV2_FFI_LIBRARY_DIRS})
+		target_link_libraries(datum_gateway PUBLIC ${SV2_FFI_LIBRARIES} ${SV2_FFI_LDFLAGS} ${SV2_FFI_LDFLAGS_OTHER})
+		target_compile_options(datum_gateway PUBLIC ${SV2_FFI_CFLAGS} ${SV2_FFI_CFLAGS_OTHER})
+	else()
+		find_program(CARGO cargo HINTS $ENV{CARGO_HOME}/bin $ENV{HOME}/.cargo/bin)
+		get_filename_component(CARGO_BIN_DIR "${CARGO}" DIRECTORY)
+		find_program(RUSTC rustc HINTS ${CARGO_BIN_DIR})
+		if(NOT CARGO OR NOT RUSTC)
+			message(FATAL_ERROR
+				"The sri Stratum V2 protocol layer links libsv2_ffi (stratum-mining/sv2-ffi): "
+				"an installed one that pkg-config finds as sv2_ffi, or one built here with "
+				"cargo (Rust 1.75 or newer). Neither was found. Install one of them, "
+				"or configure with -DDATUM_SV2_BACKEND=c to build the C layer, libsv2, which needs no Rust.")
+		endif()
+		# SRI has not tagged a release of sv2-ffi yet: the commit DATUM is
+		# built and tested with.  cargo then fetches the crates its
+		# Cargo.lock pins.
+		set(SV2_FFI_COMMIT 3ac5f2af025395b0d3d6af621e34121d9e009f2c)
+		set(SV2_FFI_SHA256 ef3abc926ad43b2268c8509bfe9f6d87726347dc4e0188e01ae22469e334448d)
+		datum_fetch_pinned(stratum-mining/sv2-ffi ${SV2_FFI_COMMIT} ${SV2_FFI_SHA256} Cargo.toml DATUM_SV2_FFI_SOURCE_DIR
+			"install libsv2_ffi where pkg-config finds it, or build the C layer with -DDATUM_SV2_BACKEND=c" SV2_FFI_DIR SV2_FFI_ORIGIN)
+		message(STATUS "Stratum V2 protocol layer: libsv2_ffi from ${SV2_FFI_ORIGIN}, built with ${CARGO}")
+		set(SV2_FFI_TARGET_DIR ${CMAKE_CURRENT_BINARY_DIR}/sv2-ffi)
+		set(SV2_FFI_LIB ${SV2_FFI_TARGET_DIR}/release/${CMAKE_STATIC_LIBRARY_PREFIX}sv2_ffi${CMAKE_STATIC_LIBRARY_SUFFIX})
+		# A static library does not record the system libraries it needs;
+		# rustc prints them for an empty crate, which needs the same ones.
+		file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/sv2_ffi_native_libs.rs "")
+		execute_process(
+			COMMAND ${RUSTC} --crate-type staticlib --crate-name sv2_ffi_native_libs --print native-static-libs
+				-o ${CMAKE_CURRENT_BINARY_DIR}/libsv2_ffi_native_libs.a ${CMAKE_CURRENT_BINARY_DIR}/sv2_ffi_native_libs.rs
+			RESULT_VARIABLE RUSTC_RESULT
+			ERROR_VARIABLE RUSTC_OUTPUT
+		)
+		if(NOT RUSTC_RESULT EQUAL 0 OR NOT RUSTC_OUTPUT MATCHES "native-static-libs: ([^\r\n]*)")
+			message(FATAL_ERROR "rustc did not report the system libraries a Rust static library needs:\n${RUSTC_OUTPUT}")
+		endif()
+		separate_arguments(SV2_FFI_NATIVE_LIBS UNIX_COMMAND "${CMAKE_MATCH_1}")
+		list(REMOVE_DUPLICATES SV2_FFI_NATIVE_LIBS)
+		file(GLOB_RECURSE SV2_FFI_SOURCES CONFIGURE_DEPENDS ${SV2_FFI_DIR}/src/*.rs)
+		add_custom_command(
+			OUTPUT ${SV2_FFI_LIB}
+			# cargo runs its own jobs: make's jobserver is not passed to a
+			# USES_TERMINAL command
+			COMMAND ${CMAKE_COMMAND} -E env --unset=MAKEFLAGS --unset=MFLAGS CARGO_TARGET_DIR=${SV2_FFI_TARGET_DIR}
+				${CARGO} build --release --locked --lib --manifest-path ${SV2_FFI_DIR}/Cargo.toml
+			DEPENDS ${SV2_FFI_SOURCES} ${SV2_FFI_DIR}/Cargo.toml ${SV2_FFI_DIR}/Cargo.lock
+			COMMENT "Building the Stratum V2 protocol layer, sv2-ffi, with cargo"
+			USES_TERMINAL
+			VERBATIM
+		)
+		add_custom_target(sv2_ffi_lib DEPENDS ${SV2_FFI_LIB})
+		add_dependencies(datum_gateway sv2_ffi_lib)
+		target_include_directories(datum_gateway PRIVATE ${SV2_FFI_DIR}/include)
+		target_link_libraries(datum_gateway PUBLIC ${SV2_FFI_LIB} ${SV2_FFI_NATIVE_LIBS})
+	endif()
+else()
+	message(FATAL_ERROR "DATUM_SV2_BACKEND must be sri or c, not '${DATUM_SV2_BACKEND}'")
+endif()
+
 if(ENABLE_API)
 	target_sources(datum_gateway PRIVATE src/datum_api.c src/datum_json_api.c)
 	target_include_directories(datum_gateway PRIVATE ${MICROHTTPD_INCLUDE_DIRS})
@@ -163,7 +336,7 @@ endif()
 
 install(FILES README.md CONTRIBUTING.md SECURITY.md LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR})
 install(FILES doc/DATUM_recommended_setup-network_diagram.svg DESTINATION ${CMAKE_INSTALL_DOCDIR}/doc)
-install(FILES doc/INSTALL.md doc/OPTIMIZATIONS.md doc/usernames.md doc/json_api.md doc/original.md doc/original.txt DESTINATION ${CMAKE_INSTALL_DOCDIR}/doc)
+install(FILES doc/INSTALL.md doc/OPTIMIZATIONS.md doc/STRATUM_V2.md doc/usernames.md doc/json_api.md doc/original.md doc/original.txt DESTINATION ${CMAKE_INSTALL_DOCDIR}/doc)
 
 set(PREGEN_DOC ${CMAKE_SOURCE_DIR}/doc/example_datum_gateway_config.json)
 install(FILES ${PREGEN_DOC} DESTINATION ${CMAKE_INSTALL_DOCDIR})
