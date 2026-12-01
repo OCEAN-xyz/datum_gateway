@@ -11,9 +11,16 @@ RUN apt-get update && apt-get install -y \
     libsodium-dev \
     libcurl4-openssl-dev \
     git \
+    curl \
+    ca-certificates \
     --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+# Rust, for the Stratum V2 protocol layer, stratum-mining/sv2-ffi
+# (doc/STRATUM_V2.md); Debian bookworm's is older than the 1.75 it needs
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+ENV PATH="/root/.cargo/bin:${PATH}"
 
 WORKDIR /build
 
@@ -49,6 +56,12 @@ COPY --from=builder /build/doc/example_datum_gateway_config.json /app/config/con
 # Create a configuration directory if it doesn't exist
 RUN mkdir -p /app/config
 
+# The Stratum V2 authority key goes in the configuration volume: a relative
+# path is taken from the working directory, /app, and a key lost with the
+# container is a new key that every miner pinning the old one refuses.
+RUN sed -i 's#"authority_key_file": "datum_sv2_authority.key"#"authority_key_file": "/app/config/datum_sv2_authority.key"#' /app/config/config.json \
+    && grep -q '"/app/config/datum_sv2_authority.key"' /app/config/config.json
+
 # Verify shared library dependencies
 RUN ldd /app/datum_gateway
 
@@ -64,7 +77,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD nc -zv localhost 23334 || exit 1
 
 # Expose ports
-EXPOSE 23334/tcp 7152/tcp
+EXPOSE 23334/tcp 23335/tcp 7152/tcp
 
 # Create a volume for configuration and data
 VOLUME ["/app/config"]
