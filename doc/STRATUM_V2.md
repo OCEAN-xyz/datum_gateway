@@ -72,9 +72,12 @@ version), and the C compiler, standard and flags:
 Both layers produce the same bytes for every message and accept each
 other's handshakes. The SRI layer checks shares with `channels_sv2`'s own
 rules, which differ from libsv2's in a few details, such as the error
-code a refused share gets. The SRI layer makes the binary larger, by the
-Rust standard library, SRI's crates and libsecp256k1 with its precomputed
-tables, which the C core loads as a shared library instead.
+code a refused share gets. The SRI layer makes the binary larger: on
+x86_64, about 1.4 MB stripped against 0.4 MB, for the Rust standard
+library, SRI's crates and libsecp256k1, which the C core loads as a shared
+library instead. The build links with `--gc-sections`, without which the
+binary is 5.8 MB, and builds libsecp256k1 with its small precomputed
+tables.
 
 ## Configuration
 
