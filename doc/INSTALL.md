@@ -420,6 +420,7 @@ For OCEAN's Debian package, apply the changes with `sudo systemctl restart datum
 ```
 
 Point your ASIC miners at `stratum+tcp://YOUR_GATEWAY_LAN_IP:23334`, replacing the host with your Gateway's LAN address (and the port if you changed `stratum.listen_port`). You can use a worker name such as `miner1` and a password such as `x`; these do not determine solo payouts. Confirm that the Gateway receives templates from your node and your miners are submitting accepted shares.
+The Stratum V1 protocol is unencrypted by design. Make sure sure to keep the port on a private network or be aware of the risk of hashrate hijack.
 
 **Accepted shares in solo mode are not paid shares. You receive no rewards unless your miners find a block accepted by the Bitcoin network.** Any failover destinations configured on your ASICs operate independently of this Gateway; choose them to match your intended mining mode.
 
