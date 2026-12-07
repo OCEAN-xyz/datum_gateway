@@ -35,8 +35,10 @@
 
 #include <string.h>
 
+#include "datum_conf.h"
 #include "datum_sockets.h"
 #include "datum_stratum.h"
+#include "datum_coinbaser.h"
 #include "datum_sv2.h"
 #include "datum_sv2_channel.h"
 #include "datum_utils.h"
@@ -140,6 +142,80 @@ void datum_sv2_tests(void) {
 		datum_test(!datum_sv2_username_is_address("bitaxe1", main_pool));
 		datum_test(!datum_sv2_username_is_address(".rig1", main_pool));
 		datum_test(!datum_sv2_username_is_address("", main_pool));
+	}
+	
+	// no SV2 miner gets coinbase type 2, whose extranonce sits in an
+	// OP_RETURN output: not with fingerprinting off, not for a vendor the
+	// fingerprinting doesn't know, and not for a Bitaxe
+	{
+		static T_DATUM_MINER_DATA fm;
+		const bool fingerprint = datum_config.stratum_v1_fingerprint_miners;
+		
+		datum_config.stratum_v1_fingerprint_miners = false;
+		datum_sv2_fingerprint(&fm, "Braiins", "2026-10-19 26.10-plus");
+		datum_test(fm.coinbase_selection == 1);
+		datum_sv2_fingerprint(&fm, "Antminer S21/Thu May 30 2024", "");
+		datum_test(fm.coinbase_selection == 1);
+		datum_config.stratum_v1_fingerprint_miners = true;
+		datum_sv2_fingerprint(&fm, "Braiins", "2026-10-19 26.10-plus");
+		datum_test(fm.coinbase_selection == 1);
+		datum_sv2_fingerprint(&fm, "", "");
+		datum_test(fm.coinbase_selection == 1);
+		datum_sv2_fingerprint(&fm, "bitaxe", "");
+		datum_test(fm.coinbase_selection == 1);
+		// a type the fingerprinting picks, with the extranonce in the
+		// scriptSig, is kept
+		datum_sv2_fingerprint(&fm, "Antminer S21/Thu May 30 2024", "");
+		datum_test(fm.coinbase_selection == 5);
+		datum_config.stratum_v1_fingerprint_miners = fingerprint;
+	}
+	
+	// with the SV2 server on, the coinbase input leaves room for the
+	// extranonce push even with the longest tags, whether or not a prime id
+	// lengthens the unique id push; the primary tag stays whole
+	{
+		static const uint32_t prime_ids[] = { 0, 0x12345678 };
+		char cb[512];
+		char primary[sizeof(datum_config.mining_coinbase_tag_primary)];
+		char secondary[sizeof(datum_config.mining_coinbase_tag_secondary)];
+		const int port = datum_config.stratum_v2_listen_port;
+		const uint32_t prime_id = datum_config.prime_id;
+		int n, p, on, off;
+		bool whole;
+		
+		memcpy(primary, datum_config.mining_coinbase_tag_primary, sizeof(primary));
+		memcpy(secondary, datum_config.mining_coinbase_tag_secondary, sizeof(secondary));
+		memset(datum_config.mining_coinbase_tag_primary, 'P', 60);
+		datum_config.mining_coinbase_tag_primary[60] = 0;
+		memset(datum_config.mining_coinbase_tag_secondary, 'S', 28);
+		datum_config.mining_coinbase_tag_secondary[28] = 0;
+		for (p = 0; p < 2; p++) {
+			datum_config.prime_id = prime_ids[p];
+			datum_config.stratum_v2_listen_port = 0;
+			off = generate_coinbase_input(927000, cb, NULL, NULL);
+			datum_config.stratum_v2_listen_port = 23335;
+			on = generate_coinbase_input(927000, cb, NULL, NULL);
+			datum_test(off > 85);
+			datum_test(on <= 85);
+			// the height push is 4 bytes and the tag push opcode 1
+			whole = true;
+			for (n = 0; n < 60; n++) {
+				if (cb[10 + 2 * n] != '5' || cb[11 + 2 * n] != '0') whole = false;
+			}
+			datum_test(whole);
+		}
+		// tags that fit are left alone
+		strcpy(datum_config.mining_coinbase_tag_primary, "DATUM Gateway");
+		strcpy(datum_config.mining_coinbase_tag_secondary, "DATUM User");
+		datum_config.stratum_v2_listen_port = 0;
+		off = generate_coinbase_input(927000, cb, NULL, NULL);
+		datum_config.stratum_v2_listen_port = 23335;
+		on = generate_coinbase_input(927000, cb, NULL, NULL);
+		datum_test(on == off);
+		memcpy(datum_config.mining_coinbase_tag_primary, primary, sizeof(primary));
+		memcpy(datum_config.mining_coinbase_tag_secondary, secondary, sizeof(secondary));
+		datum_config.stratum_v2_listen_port = port;
+		datum_config.prime_id = prime_id;
 	}
 	
 	// the channel layer this build has

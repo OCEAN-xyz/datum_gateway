@@ -230,6 +230,11 @@ uint32_t datum_sv2_session_id(int thread_id, int cid, int slot);
 // payout address.
 bool datum_sv2_username_is_address(const char *username, const char *pool_address);
 
+// Coinbase type, starting difficulty and user agent for a SetupConnection's
+// vendor and firmware: V1's fingerprinting, except that no SV2 miner gets
+// type 2, whose extranonce is not the last push of the scriptSig.
+void datum_sv2_fingerprint(T_DATUM_MINER_DATA *m, const char *vendor, const char *firmware);
+
 // The open channels of an SV2 client, for the API and the stats: start with
 // *pos = 0 and call until it returns NULL.  Like the V1 API code this reads
 // another thread's data without a lock; channel memory is never freed, so

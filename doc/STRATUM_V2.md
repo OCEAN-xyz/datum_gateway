@@ -122,6 +122,14 @@ AxeOS up to 2.14 drops Stratum V2 frames over 2,048 bytes. The gateway
 gives a Bitaxe DATUM's 500-byte coinbase, which keeps its jobs under that
 limit.
 
+Stratum V2 wants the extranonce as the last push of the coinbase's
+scriptSig. DATUM's default coinbase for Stratum V1 miners puts it in an
+`OP_RETURN` output instead, so a Stratum V2 miner that would get that one
+gets the 500-byte coinbase. While the Stratum V2 server is on, long coinbase
+tags are cut to leave room for the extranonce in the scriptSig: the
+secondary tag first, never the pool's. This holds for the Stratum V1 jobs
+too, since every job has the same scriptSig.
+
 Stratum V1 miners can join through SRI's Translator Proxy, with or without
 channel aggregation.
 

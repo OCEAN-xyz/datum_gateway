@@ -59,12 +59,13 @@ CURL *coinbaser_curl = NULL;
 const char *cbstart_hex = "01000000010000000000000000000000000000000000000000000000000000000000000000ffffffff"; // 82 len hex, 41 bytes
 
 #define MAX_COINBASE_TAG_SPACE 86 // leaves space for BIP34 height, extranonces, datum prime tag, etc.
+#define MAX_COINBASE_INPUT_WITH_EN 85 // the 100 byte scriptSig, less 15 for the extranonce push
 
 int generate_coinbase_input(int height, char *cb, int *target_pot_index, uint32_t *prime_id_out) {
 	int cb_input_sz = 0;
 	int tag_len[2] = { 0, 0 };
 	int k, m, i;
-	int excess;
+	int excess, max_tag;
 	bool datum_active = false;
 	const uint32_t prime_id = datum_config.prime_id;
 	
@@ -113,6 +114,25 @@ int generate_coinbase_input(int height, char *cb, int *target_pot_index, uint32_
 		DLOG_FATAL("Could not fit coinbase primary tag alone somehow. This is probably a bug. Panicking. :(");
 		panic_from_thread(__LINE__);
 		sleep(1000000);
+	}
+	
+	if (datum_config.stratum_v2_listen_port && tag_len[1]) {
+		// Stratum V2 needs the extranonce as the last push of the scriptSig
+		// (sv2-spec 5.1.2.1), which only fits if the input leaves room for
+		// it.  The secondary tag gives way, never the primary, so the
+		// extranonce does not move to an OP_RETURN output.
+		max_tag = MAX_COINBASE_INPUT_WITH_EN - cb_input_sz - 1 - (((prime_id == 0) && (!datum_active)) ? 4 : 8);
+		if (max_tag > 75) max_tag = 75;
+		if (k > max_tag) {
+			excess = k - max_tag;
+			if (tag_len[1] > excess) {
+				tag_len[1] -= excess;
+				k = max_tag;
+			} else {
+				tag_len[1] = 0;
+				k = tag_len[0] ? (tag_len[0] + 1) : 0;
+			}
+		}
 	}
 	
 	if (k > 0) {
@@ -382,7 +402,7 @@ void generate_base_coinbase_txns_for_stratum_job(T_DATUM_STRATUM_JOB *s, bool ne
 	// null terminate... probably not needed
 	cb[i] = 0;
 	
-	if (cb_input_sz <= 85) {
+	if (cb_input_sz <= MAX_COINBASE_INPUT_WITH_EN) {
 		space_for_en_in_coinbase = true;
 	}
 	
@@ -565,7 +585,7 @@ void generate_coinbase_txns_for_stratum_job(T_DATUM_STRATUM_JOB *s, bool empty_o
 	// do we have space in the coinbase for the extranonce for types that can do it this way?
 	// we need 1 byte for the push, 2 for the enprefix, 4 for en1 and 8 for en2 = 15 bytes
 	// coinbase max is 100
-	if (cb_input_sz <= 85) {
+	if (cb_input_sz <= MAX_COINBASE_INPUT_WITH_EN) {
 		space_for_en_in_coinbase = true;
 	}
 	

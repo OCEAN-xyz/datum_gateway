@@ -587,7 +587,8 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	min_ntime = (uint32_t)j->block_template->curtime;
 	if (!activate_prev_hash && min_ntime < ch->active_min_ntime) min_ntime = ch->active_min_ntime;
 	
-	// coinbase selection follows the V1 rules exactly
+	// coinbase selection follows the V1 rules, with the miner's type from
+	// datum_sv2_fingerprint(), which is never type 2
 	if (new_block) {
 		cbselect = 255;
 		cb = &j->subsidy_only_coinbase;
@@ -939,6 +940,33 @@ bool datum_sv2_username_is_address(const char *username, const char *pool_addres
 	return sv2_address_is_mainnet(addr) == sv2_address_is_mainnet(pool_address);
 }
 
+// Feed the V1 fingerprinting the same way a user agent would, so the
+// coinbase size and any per-model minimum difficulty carry over.
+void datum_sv2_fingerprint(T_DATUM_MINER_DATA *m, const char *vendor, const char *firmware) {
+	snprintf(m->useragent, sizeof(m->useragent), "%s %s", vendor, firmware);
+	m->coinbase_selection = 2;
+	m->current_diff = datum_config.stratum_v1_vardiff_min;
+	m->forced_high_min_diff = 0;
+	if (datum_config.stratum_v1_fingerprint_miners) {
+		if (strncasecmp(vendor, "bitaxe", 6) == 0) {
+			// ESP-Miner drops the connection on any SV2 frame larger than
+			// its receive buffer: 2 KB up to 2.14, 8 KB from 2.15.  It sends
+			// no firmware version, so every Bitaxe gets the 500 byte
+			// coinbase, whose largest job (24 merkle branches) stays under
+			// 2 KB.  The 2.25 KB one made OCEAN's jobs 2237 bytes on 2.14.2.
+			m->coinbase_selection = 1;
+		} else {
+			datum_stratum_fingerprint_by_UA(m);
+		}
+		if (m->current_diff < (uint64_t)datum_config.stratum_v1_vardiff_min) m->current_diff = datum_config.stratum_v1_vardiff_min;
+	}
+	// Type 2, V1's default, carries the extranonce in an OP_RETURN output,
+	// and Stratum V2 needs it as the last push of the scriptSig (sv2-spec
+	// 5.1.2.1).  Type 1 puts it there and is the smaller coinbase, about
+	// 500 bytes against 750, so a miner given type 2 gets type 1.
+	if (m->coinbase_selection == 2) m->coinbase_selection = 1;
+}
+
 static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const T_SV2_MSG_SETUP_CONNECTION *m) {
 	T_DATUM_SV2_CLIENT *cl = c->app_client_data;
 	T_DATUM_MINER_DATA *fm = &cl->first.m;
@@ -961,30 +989,9 @@ static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const T_SV2_MSG_S
 	vendor[sizeof(vendor) - 1] = 0;
 	firmware[sizeof(firmware) - 1] = 0;
 	
-	// Feed the V1 fingerprinting the same way a user agent would, so the
-	// coinbase size and any per-model minimum difficulty carry over.  No
-	// channel is open yet, so the first channel's miner data is free to
+	// No channel is open yet, so the first channel's miner data is free to
 	// work in; every channel starts from what it ends up with.
-	snprintf(fm->useragent, sizeof(fm->useragent), "%s %s", vendor, firmware);
-	fm->coinbase_selection = 2;
-	fm->current_diff = datum_config.stratum_v1_vardiff_min;
-	fm->forced_high_min_diff = 0;
-	if (datum_config.stratum_v1_fingerprint_miners) {
-		if (strncasecmp(vendor, "bitaxe", 6) == 0) {
-			// ESP-Miner drops the connection on any SV2 frame larger than
-			// its receive buffer: 2 KB up to 2.14, 8 KB from 2.15.  It sends
-			// no firmware version, so every Bitaxe gets the 500 byte
-			// coinbase, whose largest job (24 merkle branches) stays under
-			// 2 KB.  The 2.25 KB one made OCEAN's jobs 2237 bytes on 2.14.2.
-			// Not the 755 byte one: it carries the extranonce in an OP_RETURN
-			// output, and ESP-Miner reads the payouts it shows right after
-			// an extranonce that ends the scriptSig, as SV2 lays it out.
-			fm->coinbase_selection = 1;
-		} else {
-			datum_stratum_fingerprint_by_UA(fm);
-		}
-		if (fm->current_diff < (uint64_t)datum_config.stratum_v1_vardiff_min) fm->current_diff = datum_config.stratum_v1_vardiff_min;
-	}
+	datum_sv2_fingerprint(fm, vendor, firmware);
 	memcpy(cl->useragent, fm->useragent, sizeof(cl->useragent));
 	cl->coinbase_selection = fm->coinbase_selection;
 	cl->start_diff = fm->current_diff;
