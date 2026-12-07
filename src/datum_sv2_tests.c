@@ -35,6 +35,7 @@
 
 #include <string.h>
 
+#include "datum_api.h"
 #include "datum_conf.h"
 #include "datum_sockets.h"
 #include "datum_stratum.h"
@@ -217,6 +218,60 @@ void datum_sv2_tests(void) {
 		datum_config.stratum_v2_listen_port = port;
 		datum_config.prime_id = prime_id;
 	}
+	
+#ifdef ENABLE_API
+	// The dashboard's Clients and Threads pages list a row per miner record
+	// a client slot has: one for a V1 client, one per open SV2 channel, and
+	// the connection's own record, not subscribed, for an SV2 connection
+	// with no channel open.
+	{
+		static T_DATUM_SOCKET_APP v1_app, v2_app;
+		static T_DATUM_CLIENT_DATA v1_slot, v2_slot;
+		static T_DATUM_MINER_DATA v1_miner;
+		static T_DATUM_SV2_CLIENT cl;
+		static T_DATUM_SV2_CHANNEL second;
+		T_DATUM_SV2_CHANNEL *table[4] = { NULL, NULL, NULL, NULL };
+		T_DATUM_SOCKET_APP * const saved_app = global_sv2_app;
+		T_DATUM_MINER_DATA *m;
+		int pos;
+		
+		global_sv2_app = &v2_app;
+		v1_slot.app_client_data = &v1_miner;
+		pos = 0;
+		datum_test(datum_api_next_miner(&v1_app, &v1_slot, &pos) == &v1_miner);
+		datum_test(datum_api_next_miner(&v1_app, &v1_slot, &pos) == NULL);
+		
+		cl.channels = table;
+		v2_slot.app_client_data = &cl;
+		pos = 0;
+		m = datum_api_next_miner(&v2_app, &v2_slot, &pos);
+		datum_test(m == &cl.first.m && !m->subscribed);
+		datum_test(datum_api_next_miner(&v2_app, &v2_slot, &pos) == NULL);
+		
+		// a proxy's channels in slots 0 and 2; the one in slot 1 closed
+		table[0] = &cl.first;
+		cl.first.m.subscribed = true;
+		table[2] = &second;
+		second.m.subscribed = true;
+		cl.slots_used = 3;
+		pos = 0;
+		datum_test(datum_api_next_miner(&v2_app, &v2_slot, &pos) == &cl.first.m);
+		datum_test(datum_api_next_miner(&v2_app, &v2_slot, &pos) == &second.m);
+		datum_test(datum_api_next_miner(&v2_app, &v2_slot, &pos) == NULL);
+		datum_test(datum_api_next_miner(&v2_app, &v2_slot, &pos) == NULL);
+		
+		// every channel closed again: one row for the connection
+		table[0] = NULL;
+		table[2] = NULL;
+		cl.first.m.subscribed = false;
+		second.m.subscribed = false;
+		pos = 0;
+		datum_test(datum_api_next_miner(&v2_app, &v2_slot, &pos) == &cl.first.m);
+		datum_test(datum_api_next_miner(&v2_app, &v2_slot, &pos) == NULL);
+		
+		global_sv2_app = saved_app;
+	}
+#endif
 	
 	// the channel layer this build has
 	datum_sv2_channel_tests();

@@ -48,6 +48,11 @@ typedef struct {
 	int STRATUM_TOTAL_SUBSCRIPTIONS;
 	double STRATUM_HASHRATE_ESTIMATE;
 	
+	int STRATUM_V2_ACTIVE_THREADS;
+	int STRATUM_V2_TOTAL_CONNECTIONS;
+	int STRATUM_V2_TOTAL_CHANNELS;
+	double STRATUM_V2_HASHRATE_ESTIMATE;
+	
 	T_DATUM_STRATUM_JOB *sjob;
 } T_DATUM_API_DASH_VARS;
 
@@ -84,6 +89,12 @@ void datum_api_json_modify_new(const char * const category, const char * const k
 void *datum_restart_thread(void *ptr);
 bool datum_api_json_write();
 void datum_api_dash_stats(T_DATUM_API_DASH_VARS *dashdata);
+
+// The miner records behind a client slot of either Stratum server: a V1
+// client has one, an SV2 client one per open mining channel, or its
+// connection's record (not subscribed) when it has none.  Start with
+// *pos = 0 and call until it returns NULL.
+T_DATUM_MINER_DATA *datum_api_next_miner(const T_DATUM_SOCKET_APP *app, T_DATUM_CLIENT_DATA *c, int *pos);
 
 int datum_api_init(void);
 size_t strncpy_html_escape(char *dest, const char *src, size_t n);
