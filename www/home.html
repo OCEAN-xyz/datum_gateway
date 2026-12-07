@@ -88,54 +88,62 @@
 			
 			<div class="table-container">
 				<h2>Stratum Server Info</h2>
-				<table>
-					<tr>
-						<td class="label">Active Threads:</td>
-						<td>${STRATUM_ACTIVE_THREADS}</td>
-					</tr>
-					<tr>
-						<td class="label">Total Connections:</td>
-						<td>${STRATUM_TOTAL_CONNECTIONS}</td>
-					</tr>
-					<tr>
-						<td class="label">Total Work Subscriptions:</td>
-						<td>${STRATUM_TOTAL_SUBSCRIPTIONS}</td>
-					</tr>
-					<tr>
-						<td class="label">Estimated Hashrate:</td>
-						<td>${STRATUM_HASHRATE_ESTIMATE}</td>
-					</tr>
-				</table>
-			</div>
-			
-			<div class="table-container">
-				<h2>Stratum V2 Server Info</h2>
-				<table>
-					<tr>
-						<td class="label">Status:</td>
-						<td>${STRATUM_V2_STATUS}</td>
-					</tr>
-					<tr>
-						<td class="label">Authority Key (for miners):</td>
-						<td class="fixed-width">${STRATUM_V2_AUTHORITY_KEY}</td>
-					</tr>
-					<tr>
-						<td class="label">Active Threads:</td>
-						<td>${STRATUM_V2_ACTIVE_THREADS}</td>
-					</tr>
-					<tr>
-						<td class="label">Total Connections:</td>
-						<td>${STRATUM_V2_TOTAL_CONNECTIONS}</td>
-					</tr>
-					<tr>
-						<td class="label">Open Channels:</td>
-						<td>${STRATUM_V2_TOTAL_CHANNELS}</td>
-					</tr>
-					<tr>
-						<td class="label">Estimated Hashrate:</td>
-						<td>${STRATUM_V2_HASHRATE_ESTIMATE}</td>
-					</tr>
-				</table>
+				<div class="stratum-tabs">
+					<input type="radio" name="stratum_tab" id="tab_sv1" ${SV1_TAB_CHECKED}>
+					<input type="radio" name="stratum_tab" id="tab_sv2" ${SV2_TAB_CHECKED}>
+					<div class="stratum-tab-bar">
+						<label for="tab_sv1">SV1 (${STRATUM_TOTAL_SUBSCRIPTIONS})</label>
+						<label for="tab_sv2">SV2 (${STRATUM_V2_TOTAL_CHANNELS})</label>
+					</div>
+					<div class="stratum-tab-panel" id="panel_sv1">
+						<table>
+							<tr>
+								<td class="label">Endpoint:</td>
+								<td class="fixed-width">${STRATUM_V1_ENDPOINT}</td>
+							</tr>
+							<tr>
+								<td class="label">Active Threads:</td>
+								<td>${STRATUM_ACTIVE_THREADS}</td>
+							</tr>
+							<tr>
+								<td class="label">Total Connections:</td>
+								<td>${STRATUM_TOTAL_CONNECTIONS}</td>
+							</tr>
+							<tr>
+								<td class="label">Total Work Subscriptions:</td>
+								<td>${STRATUM_TOTAL_SUBSCRIPTIONS}</td>
+							</tr>
+							<tr>
+								<td class="label">Estimated Hashrate:</td>
+								<td>${STRATUM_HASHRATE_ESTIMATE}</td>
+							</tr>
+						</table>
+					</div>
+					<div class="stratum-tab-panel" id="panel_sv2">
+						<table>
+							<tr>
+								<td class="label">Endpoint:</td>
+								<td class="fixed-width">${STRATUM_V2_ENDPOINT}</td>
+							</tr>
+							<tr>
+								<td class="label">Active Threads:</td>
+								<td>${STRATUM_V2_ACTIVE_THREADS}</td>
+							</tr>
+							<tr>
+								<td class="label">Total Connections:</td>
+								<td>${STRATUM_V2_TOTAL_CONNECTIONS}</td>
+							</tr>
+							<tr>
+								<td class="label">Open Channels:</td>
+								<td>${STRATUM_V2_TOTAL_CHANNELS}</td>
+							</tr>
+							<tr>
+								<td class="label">Estimated Hashrate:</td>
+								<td>${STRATUM_V2_HASHRATE_ESTIMATE}</td>
+							</tr>
+						</table>
+					</div>
+				</div>
 			</div>
 		</div>
 		<div class="table-wrapper">

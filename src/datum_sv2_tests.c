@@ -271,6 +271,60 @@ void datum_sv2_tests(void) {
 		
 		global_sv2_app = saved_app;
 	}
+	
+	// The Status page's endpoint URIs: the host is escaped, an IPv6 literal
+	// gets brackets, and a Host header whose escaped form fills the host
+	// buffer still ends in it (an ASan build catches the over-read).
+	{
+		static T_DATUM_API_DASH_VARS vars;
+		static T_DATUM_SOCKET_APP v2_app;
+		T_DATUM_SOCKET_APP * const saved_app = global_sv2_app;
+		char v1_addr[sizeof(datum_config.stratum_v1_listen_addr)];
+		char v2_addr[sizeof(datum_config.stratum_v2_listen_addr)];
+		const int v1_port = datum_config.stratum_v1_listen_port;
+		const int v2_port = datum_config.stratum_v2_listen_port;
+		char buf[256];
+		
+		memcpy(v1_addr, datum_config.stratum_v1_listen_addr, sizeof(v1_addr));
+		memcpy(v2_addr, datum_config.stratum_v2_listen_addr, sizeof(v2_addr));
+		datum_config.stratum_v1_listen_port = 23334;
+		datum_config.stratum_v2_listen_port = 23335;
+		global_sv2_app = &v2_app;
+		
+		// listening on every address: the host the browser asked for
+		datum_config.stratum_v1_listen_addr[0] = 0;
+		strcpy(vars.request_host, "gw.lan");
+		datum_api_var_STRATUM_V1_ENDPOINT(buf, sizeof(buf), &vars);
+		datum_test(!strcmp(buf, "stratum+tcp://gw.lan:23334"));
+		strcpy(vars.request_host, "[fd00::5]");
+		datum_api_var_STRATUM_V1_ENDPOINT(buf, sizeof(buf), &vars);
+		datum_test(!strcmp(buf, "stratum+tcp://[fd00::5]:23334"));
+		strcpy(vars.request_host, "<img src=x onerror=alert(1)>");
+		datum_api_var_STRATUM_V1_ENDPOINT(buf, sizeof(buf), &vars);
+		datum_test(!strcmp(buf, "stratum+tcp://&lt;img src=x onerror=alert(1)&gt;:23334"));
+		// 251 characters and an '&' escape to exactly 256 bytes
+		memset(vars.request_host, 'a', 251);
+		strcpy(&vars.request_host[251], "&");
+		datum_api_var_STRATUM_V1_ENDPOINT(buf, sizeof(buf), &vars);
+		datum_test(strlen(buf) < sizeof(buf) && !strncmp(buf, "stratum+tcp://aaaa", 18));
+		
+		// a configured IPv6 address
+		strcpy(datum_config.stratum_v1_listen_addr, "::1");
+		datum_api_var_STRATUM_V1_ENDPOINT(buf, sizeof(buf), &vars);
+		datum_test(!strcmp(buf, "stratum+tcp://[::1]:23334"));
+		strcpy(datum_config.stratum_v2_listen_addr, "fd00::5");
+		datum_api_var_STRATUM_V2_ENDPOINT(buf, sizeof(buf), &vars);
+		datum_test(!strncmp(buf, "stratum2+tcp://[fd00::5]:23335", 30) && (!buf[30] || buf[30] == '/'));
+		strcpy(datum_config.stratum_v2_listen_addr, "192.0.2.7");
+		datum_api_var_STRATUM_V2_ENDPOINT(buf, sizeof(buf), &vars);
+		datum_test(!strncmp(buf, "stratum2+tcp://192.0.2.7:23335", 30) && (!buf[30] || buf[30] == '/'));
+		
+		memcpy(datum_config.stratum_v1_listen_addr, v1_addr, sizeof(v1_addr));
+		memcpy(datum_config.stratum_v2_listen_addr, v2_addr, sizeof(v2_addr));
+		datum_config.stratum_v1_listen_port = v1_port;
+		datum_config.stratum_v2_listen_port = v2_port;
+		global_sv2_app = saved_app;
+	}
 #endif
 	
 	// the channel layer this build has

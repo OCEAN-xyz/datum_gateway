@@ -52,6 +52,7 @@ typedef struct {
 	int STRATUM_V2_TOTAL_CONNECTIONS;
 	int STRATUM_V2_TOTAL_CHANNELS;
 	double STRATUM_V2_HASHRATE_ESTIMATE;
+	char request_host[256];
 	
 	T_DATUM_STRATUM_JOB *sjob;
 } T_DATUM_API_DASH_VARS;
@@ -95,6 +96,10 @@ void datum_api_dash_stats(T_DATUM_API_DASH_VARS *dashdata);
 // connection's record (not subscribed) when it has none.  Start with
 // *pos = 0 and call until it returns NULL.
 T_DATUM_MINER_DATA *datum_api_next_miner(const T_DATUM_SOCKET_APP *app, T_DATUM_CLIENT_DATA *c, int *pos);
+
+// The Status page's endpoint URIs, exported for --test
+void datum_api_var_STRATUM_V1_ENDPOINT(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata);
+void datum_api_var_STRATUM_V2_ENDPOINT(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata);
 
 int datum_api_init(void);
 size_t strncpy_html_escape(char *dest, const char *src, size_t n);
