@@ -246,6 +246,13 @@ if(DATUM_SV2_BACKEND STREQUAL "c")
 		target_link_libraries(datum_gateway PUBLIC libsv2::sv2)
 	endif()
 	message(STATUS "Stratum V2 protocol layer: libsv2 from ${LIBSV2_ORIGIN}")
+	set(SV2_PREVIEW
+		"Stratum V2 layer: c, libsv2 (Stratum V2 in C, no Rust)"
+		"  libsv2:         ${LIBSV2_ORIGIN}"
+		"  libsecp256k1:   ${SECP256K1_VERSION}"
+		"  libsodium:      ${SODIUM_VERSION}"
+		"  Switch to SRI's Rust crates with -DDATUM_SV2_BACKEND=sri (needs libsv2_ffi, or cargo and Rust 1.75 or newer to build it)"
+	)
 elseif(DATUM_SV2_BACKEND STREQUAL "sri")
 	target_sources(datum_gateway PRIVATE
 		src/sv2_sri/datum_sv2_channel_sri.c
@@ -267,6 +274,12 @@ elseif(DATUM_SV2_BACKEND STREQUAL "sri")
 		target_link_directories(datum_gateway PUBLIC ${SV2_FFI_LIBRARY_DIRS})
 		target_link_libraries(datum_gateway PUBLIC ${SV2_FFI_LIBRARIES} ${SV2_FFI_LDFLAGS} ${SV2_FFI_LDFLAGS_OTHER})
 		target_compile_options(datum_gateway PUBLIC ${SV2_FFI_CFLAGS} ${SV2_FFI_CFLAGS_OTHER})
+		set(SV2_PREVIEW
+			"Stratum V2 layer: sri, SRI's Rust crates through an installed libsv2_ffi"
+			"  libsv2_ffi:     ${SV2_FFI_VERSION}, found by pkg-config (no Rust is built here)"
+			"  libsv2:         ${LIBSV2_ORIGIN} (its message records only)"
+			"  Switch to libsv2 with -DDATUM_SV2_BACKEND=c (no Rust, needs libsecp256k1 0.4 or newer)"
+		)
 	else()
 		find_program(CARGO cargo HINTS $ENV{CARGO_HOME}/bin $ENV{HOME}/.cargo/bin)
 		get_filename_component(CARGO_BIN_DIR "${CARGO}" DIRECTORY)
@@ -318,10 +331,65 @@ elseif(DATUM_SV2_BACKEND STREQUAL "sri")
 		add_dependencies(datum_gateway sv2_ffi_lib)
 		target_include_directories(datum_gateway PRIVATE ${SV2_FFI_DIR}/include)
 		target_link_libraries(datum_gateway PUBLIC ${SV2_FFI_LIB} ${SV2_FFI_NATIVE_LIBS})
+		execute_process(COMMAND ${CARGO} --version OUTPUT_VARIABLE CARGO_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+		execute_process(COMMAND ${RUSTC} --version OUTPUT_VARIABLE RUSTC_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+		string(REPLACE ";" " " SV2_FFI_NATIVE_LIBS_TEXT "${SV2_FFI_NATIVE_LIBS}")
+		if(DEFINED ENV{RUSTFLAGS})
+			set(SV2_RUSTFLAGS "$ENV{RUSTFLAGS}")
+		else()
+			set(SV2_RUSTFLAGS "(not set)")
+		endif()
+		set(SV2_PREVIEW
+			"Stratum V2 layer: sri, SRI's Rust crates through libsv2_ffi, built here with cargo"
+			"  libsv2:         ${LIBSV2_ORIGIN} (its message records only)"
+			"  sv2-ffi:        ${SV2_FFI_ORIGIN}"
+			"  cargo:          ${CARGO_VERSION} (${CARGO})"
+			"  rustc:          ${RUSTC_VERSION}"
+			"  Rust build:     cargo build --release --locked (profile.release in sv2-ffi's Cargo.toml)"
+			"  RUSTFLAGS:      ${SV2_RUSTFLAGS} at configure time (cargo reads it from the build's environment)"
+			"  System libs:    ${SV2_FFI_NATIVE_LIBS_TEXT}"
+			"  Switch to libsv2 with -DDATUM_SV2_BACKEND=c (no Rust, needs libsecp256k1 0.4 or newer)"
+		)
 	endif()
 else()
 	message(FATAL_ERROR "DATUM_SV2_BACKEND must be sri or c, not '${DATUM_SV2_BACKEND}'")
 endif()
+
+# `make preview` (or `cmake --build <dir> --target preview`) prints what
+# this configuration builds: the Stratum V2 protocol layer, Rust or C, with
+# its toolchain, and the C compiler and flags.  It builds nothing.
+string(TOUPPER "${CMAKE_BUILD_TYPE}" PREVIEW_BUILD_TYPE)
+if(PREVIEW_BUILD_TYPE)
+	set(PREVIEW_BUILD "${CMAKE_BUILD_TYPE}")
+else()
+	set(PREVIEW_BUILD "(none set)")
+endif()
+if(DEFINED CMAKE_C_EXTENSIONS AND NOT CMAKE_C_EXTENSIONS)
+	set(PREVIEW_STD "c${CMAKE_C_STANDARD}")
+else()
+	set(PREVIEW_STD "gnu${CMAKE_C_STANDARD}")
+endif()
+if(NOT CMAKE_C_STANDARD_REQUIRED)
+	string(APPEND PREVIEW_STD ", or an older standard if the compiler lacks it")
+endif()
+string(STRIP "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${PREVIEW_BUILD_TYPE}}" PREVIEW_C_FLAGS)
+if(NOT PREVIEW_C_FLAGS)
+	set(PREVIEW_C_FLAGS "(none)")
+endif()
+set(PREVIEW_LINES
+	"DATUM Gateway ${PROJECT_VERSION} build preview (nothing is built)"
+	"C compiler:       ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION} (${CMAKE_C_COMPILER})"
+	"C standard:       ${PREVIEW_STD}"
+	"Build type:       ${PREVIEW_BUILD}"
+	"C flags:          ${PREVIEW_C_FLAGS}"
+	"JSON API:         ${ENABLE_API}"
+	${SV2_PREVIEW}
+)
+set(PREVIEW_COMMANDS)
+foreach(line IN LISTS PREVIEW_LINES)
+	list(APPEND PREVIEW_COMMANDS COMMAND ${CMAKE_COMMAND} -E echo "${line}")
+endforeach()
+add_custom_target(preview ${PREVIEW_COMMANDS} VERBATIM)
 
 if(ENABLE_API)
 	target_sources(datum_gateway PRIVATE src/datum_api.c src/datum_json_api.c)
