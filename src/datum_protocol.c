@@ -121,7 +121,18 @@ uint64_t datum_last_accepted_share_local_tsms = 0;
 
 uint64_t datum_protocol_mainloop_tsms = 0;
 
-uint64_t latest_server_msg_tsms = 0;
+// When the oldest request the server has yet to answer went out: our handshake,
+// a coinbaser fetch or a share.  0 when the server owes us nothing.
+// The server mostly speaks when spoken to, so with no new work and no shares to
+// send, a healthy connection can stay quiet for as long as that lasts.
+_Atomic uint64_t datum_protocol_awaiting_reply_tsms = 0;
+
+static void datum_protocol_awaiting_reply(void) {
+	// Called from any thread right before queueing a request the server must answer.
+	// Only the oldest unanswered request counts.
+	uint64_t none = 0;
+	atomic_compare_exchange_strong(&datum_protocol_awaiting_reply_tsms, &none, current_time_millis());
+}
 
 // may be used by this thread when crafting replies to server commands
 // Scratch buffer for replies built on the protocol thread, and the most a
@@ -367,6 +378,7 @@ int datum_protocol_coinbaser_fetch(void *sptr) {
 	pthread_mutex_lock(&datum_protocol_coinbaser_fetch_mutex);
 	datum_coinbaser_v2_response = NULL;
 
+	datum_protocol_awaiting_reply();
 	if (datum_protocol_mining_cmd(msg, i) != 0) {
 		pthread_mutex_unlock(&datum_protocol_coinbaser_fetch_mutex);
 		return 0;
@@ -1330,7 +1342,8 @@ int datum_protocol_server_msg(T_DATUM_PROTOCOL_HEADER *h, unsigned char *data) {
 		return -1;
 	}
 	
-	latest_server_msg_tsms = datum_protocol_mainloop_tsms;
+	// anything authenticated from the server shows the connection is alive
+	atomic_store(&datum_protocol_awaiting_reply_tsms, 0);
 	
 	// NOTE: Keep in mind protocol command is limited to 5 bits
 	switch(h->proto_cmd) {
@@ -1560,6 +1573,7 @@ int datum_protocol_pow(void *arg) {
 	memset(&msg[i], rand(), j);
 	i+=j;
 	
+	datum_protocol_awaiting_reply();
 	if (datum_protocol_mining_cmd(msg, i) != 0) {
 		// the server never got this share, so it doesn't have the job data we included with it either
 		if (sent_merkle || sent_coinbase) {
@@ -1744,15 +1758,18 @@ void *datum_protocol_client(void *args) {
 	i = 0;
 	datum_last_accepted_share_tsms = 0;
 	datum_last_accepted_share_local_tsms = 0;
-	latest_server_msg_tsms = current_time_millis();
+	// the server owes us its handshake response
+	atomic_store(&datum_protocol_awaiting_reply_tsms, current_time_millis());
 	
 	while (1) {
 		i++;
 		
 		datum_protocol_mainloop_tsms = current_time_millis();
 		
-		// Sanity check.  If we haven't received anything at all from the server in the set time, then it's pretty likely there's a connection issue.
-		if ((datum_protocol_mainloop_tsms - latest_server_msg_tsms) >= datum_config.datum_protocol_global_timeout_ms) {
+		// Sanity check.  If the server has left a request unanswered for the set time, then it's pretty likely there's a connection issue.
+		// Silence alone is not one: when we send nothing, the server has nothing to answer.
+		const uint64_t awaiting_reply_tsms = atomic_load(&datum_protocol_awaiting_reply_tsms);
+		if (awaiting_reply_tsms && (datum_protocol_mainloop_tsms > awaiting_reply_tsms) && ((datum_protocol_mainloop_tsms - awaiting_reply_tsms) >= datum_config.datum_protocol_global_timeout_ms)) {
 			// Pretty safe bet that the connection is dead.
 			DLOG_WARN("No data received from server in over %d seconds.  Exiting protocol thread to retry.", datum_config.datum_protocol_global_timeout);
 			break;
