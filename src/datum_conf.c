@@ -76,6 +76,8 @@ const T_DATUM_CONFIG_ITEM datum_config_options[] = {
 		.required = true, .ptr = datum_config.bitcoind_rpcurl, .max_string_len = sizeof(datum_config.bitcoind_rpcurl) },
 	{ .var_type = DATUM_CONF_INT,	 	.category = "bitcoind", 	.name = "work_update_seconds",		.description = "How many seconds between normal work updates?  (5-120, 40 suggested)",
 		.required = false, .ptr = &datum_config.bitcoind_work_update_seconds, .default_int = 40 },
+	{ .var_type = DATUM_CONF_INT,	 	.category = "bitcoind", 	.name = "gbt_timeout_seconds",		.description = "How many seconds may fetching a block template from bitcoind take?  Raise it if large templates take longer to arrive from your node.  (5-120, 30 suggested)",
+		.required = false, .ptr = &datum_config.bitcoind_gbt_timeout_seconds, .default_int = 30 },
 	{ .var_type = DATUM_CONF_BOOL,	 	.category = "bitcoind", 	.name = "notify_fallback",			.description = "Fall back to less efficient methods for new block notifications. Can disable if you use blocknotify.",
 		.example_default = true,
 		.required = false, .ptr = &datum_config.bitcoind_notify_fallback, .default_bool = true },
@@ -192,7 +194,7 @@ const T_DATUM_CONFIG_ITEM datum_config_options[] = {
 	{ .var_type = DATUM_CONF_BOOL, 		.category = "datum", 		.name = "pooled_mining_only",			.description = "If the DATUM pool server becomes unavailable, terminate miner connections (otherwise, 100% of any blocks you find pay mining.pool_address)",
 		.example_default = true,
 		.required = false, .ptr = &datum_config.datum_pooled_mining_only, 	.default_bool = true },
-	{ .var_type = DATUM_CONF_INT, 		.category = "datum", 		.name = "protocol_global_timeout",		.description = "If no valid messages are received from the DATUM server in this many seconds, give up and try to reconnect",
+	{ .var_type = DATUM_CONF_INT, 		.category = "datum", 		.name = "protocol_global_timeout",		.description = "If the DATUM server leaves a request unanswered for this many seconds, give up and try to reconnect",
 		.required = false, .ptr = &datum_config.datum_protocol_global_timeout, 	.default_int = 60 },
 };
 
@@ -506,6 +508,13 @@ int datum_read_config(const char *conffile) {
 	}
 	if (datum_config.bitcoind_work_update_seconds > 120) {
 		datum_config.bitcoind_work_update_seconds = 120;
+	}
+	
+	if (datum_config.bitcoind_gbt_timeout_seconds < 5) {
+		datum_config.bitcoind_gbt_timeout_seconds = 5;
+	}
+	if (datum_config.bitcoind_gbt_timeout_seconds > 120) {
+		datum_config.bitcoind_gbt_timeout_seconds = 120;
 	}
 	
 	if (datum_config.bitcoind_rpcuser[0]) {
