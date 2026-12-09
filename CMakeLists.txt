@@ -166,11 +166,31 @@ target_compile_options(datum_gateway
 #        commit of libsv2, built here.  No Rust.
 # Both layers take the message records, sv2_msg_*.h, from libsv2's headers.
 
+set(sv2_clean_property ADDITIONAL_CLEAN_FILES)
+if(CMAKE_VERSION VERSION_LESS "3.15")
+	set(sv2_clean_property ADDITIONAL_MAKE_CLEAN_FILES)
+endif()
+
+function(datum_clean_sv2_path path)
+	get_filename_component(real_path "${path}" REALPATH)
+	foreach(checkout IN LISTS DATUM_LIBSV2_SOURCE_DIR DATUM_SV2_FFI_SOURCE_DIR)
+		get_filename_component(checkout "${checkout}" REALPATH)
+		string(FIND "${checkout}/" "${real_path}/" prefix)
+		if(prefix EQUAL 0)
+			return()
+		endif()
+	endforeach()
+	if(NOT IS_SYMLINK "${path}" AND NOT EXISTS "${path}/.git")
+		set_property(DIRECTORY APPEND PROPERTY ${sv2_clean_property} "${path}")
+	endif()
+endfunction()
+
 # datum_fetch_pinned(<owner/repo> <commit> <sha256> <a file it has>
 #                    <cache variable> <what else to try> <dir> <origin>)
 # A library DATUM links before it has a release: the first configure
 # downloads GitHub's archive of the pinned commit, checks it against its
-# SHA-256 and unpacks it in the build directory.  A checkout given in the
+# SHA-256 and unpacks it in the build directory's CMakeFiles, which git
+# ignores; `make clean` removes it.  A checkout given in the
 # cache variable is used instead, for a build without network access.
 function(datum_fetch_pinned repo commit sha256 must_have srcdir_var else_hint out_dir out_origin)
 	get_filename_component(name ${repo} NAME)
@@ -179,7 +199,10 @@ function(datum_fetch_pinned repo commit sha256 must_have srcdir_var else_hint ou
 		get_filename_component(dir "${${srcdir_var}}" ABSOLUTE)
 		set(origin "the checkout in ${dir}")
 	else()
-		set(dir ${CMAKE_CURRENT_BINARY_DIR}/${name}-${commit})
+		set(dir ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${name}-${commit})
+		set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${dir}/${must_have}")
+		datum_clean_sv2_path("${dir}")
+		datum_clean_sv2_path("${dir}.tar.gz")
 		set(origin "${repo} ${commit}")
 		if(NOT EXISTS ${dir}/${must_have})
 			set(archive ${dir}.tar.gz)
@@ -200,7 +223,7 @@ function(datum_fetch_pinned repo commit sha256 must_have srcdir_var else_hint ou
 				message(FATAL_ERROR "The archive of ${origin} has SHA-256 ${got}, not ${sha256}")
 			endif()
 			execute_process(COMMAND ${CMAKE_COMMAND} -E tar xzf ${archive}
-				WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} RESULT_VARIABLE extract)
+				WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles RESULT_VARIABLE extract)
 			file(REMOVE ${archive})
 			if(NOT extract EQUAL 0)
 				message(FATAL_ERROR "Could not extract the archive of ${origin}")
@@ -242,7 +265,7 @@ if(DATUM_SV2_BACKEND STREQUAL "c")
 		target_link_libraries(datum_gateway PUBLIC ${LIBSV2_LIBRARIES} ${LIBSV2_LDFLAGS} ${LIBSV2_LDFLAGS_OTHER})
 		target_compile_options(datum_gateway PUBLIC ${LIBSV2_CFLAGS_OTHER})
 	else()
-		add_subdirectory(${LIBSV2_DIR} ${CMAKE_CURRENT_BINARY_DIR}/libsv2 EXCLUDE_FROM_ALL)
+		add_subdirectory(${LIBSV2_DIR} ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/libsv2 EXCLUDE_FROM_ALL)
 		target_link_libraries(datum_gateway PUBLIC libsv2::sv2)
 	endif()
 	message(STATUS "Stratum V2 protocol layer: libsv2 from ${LIBSV2_ORIGIN}")
@@ -315,17 +338,22 @@ elseif(DATUM_SV2_BACKEND STREQUAL "sri")
 		datum_fetch_pinned(stratum-mining/sv2-ffi ${SV2_FFI_COMMIT} ${SV2_FFI_SHA256} Cargo.toml DATUM_SV2_FFI_SOURCE_DIR
 			"install libsv2_ffi where pkg-config finds it, or build the C layer with -DDATUM_SV2_BACKEND=c" SV2_FFI_DIR SV2_FFI_ORIGIN)
 		message(STATUS "Stratum V2 protocol layer: libsv2_ffi from ${SV2_FFI_ORIGIN}, built with ${CARGO}")
-		set(SV2_FFI_TARGET_DIR ${CMAKE_CURRENT_BINARY_DIR}/sv2-ffi)
+		set(SV2_FFI_TARGET_DIR ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/sv2-ffi)
+		datum_clean_sv2_path("${SV2_FFI_TARGET_DIR}")
 		set(SV2_FFI_LIB ${SV2_FFI_TARGET_DIR}/release/${CMAKE_STATIC_LIBRARY_PREFIX}sv2_ffi${CMAKE_STATIC_LIBRARY_SUFFIX})
 		# A static library does not record the system libraries it needs;
 		# rustc prints them for an empty crate, which needs the same ones.
-		file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/sv2_ffi_native_libs.rs "")
+		# Only the list it prints is kept: the empty crate and the library
+		# rustc makes of it, about 24 MB, are removed.
+		set(SV2_FFI_PROBE ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/sv2_ffi_native_libs)
+		file(WRITE ${SV2_FFI_PROBE}.rs "")
 		execute_process(
 			COMMAND ${RUSTC} --crate-type staticlib --crate-name sv2_ffi_native_libs --print native-static-libs
-				-o ${CMAKE_CURRENT_BINARY_DIR}/libsv2_ffi_native_libs.a ${CMAKE_CURRENT_BINARY_DIR}/sv2_ffi_native_libs.rs
+				-o ${SV2_FFI_PROBE}.a ${SV2_FFI_PROBE}.rs
 			RESULT_VARIABLE RUSTC_RESULT
 			ERROR_VARIABLE RUSTC_OUTPUT
 		)
+		file(REMOVE ${SV2_FFI_PROBE}.rs ${SV2_FFI_PROBE}.a)
 		if(NOT RUSTC_RESULT EQUAL 0 OR NOT RUSTC_OUTPUT MATCHES "native-static-libs: ([^\r\n]*)")
 			message(FATAL_ERROR "rustc did not report the system libraries a Rust static library needs:\n${RUSTC_OUTPUT}")
 		endif()
