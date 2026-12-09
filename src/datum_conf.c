@@ -502,10 +502,12 @@ int datum_read_config(const char *conffile) {
 	datum_config.extra_block_submissions_count = i;
 	
 	if (datum_config.bitcoind_work_update_seconds < 5) {
-		datum_config.bitcoind_work_update_seconds = 5;
+		DLOG_FATAL("bitcoind_work_update_seconds must not be lower than 5 seconds");
+		return 0;
 	}
 	if (datum_config.bitcoind_work_update_seconds > 120) {
-		datum_config.bitcoind_work_update_seconds = 120;
+		DLOG_FATAL("bitcoind_work_update_seconds must not be higher than 120 seconds");
+		return 0;
 	}
 	
 	if (datum_config.bitcoind_rpcuser[0]) {
