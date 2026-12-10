@@ -43,6 +43,7 @@
 #include "datum_json_api.h"
 #include "datum_jsonrpc.h"
 #include "datum_protocol.h"
+#include "datum_sv2.h"
 #include "datum_utils.h"
 
 static int datum_api_json_error_response(struct MHD_Connection * const connection, const unsigned int status_code, const char * const message) {
@@ -175,6 +176,15 @@ int datum_api_json_stratum_server_info(struct MHD_Connection * const connection)
 	json_object_set_new(sst, "totalConnections", json_integer(vardata.STRATUM_TOTAL_CONNECTIONS));
 	json_object_set_new(sst, "totalWorkSubscriptions", json_integer(vardata.STRATUM_TOTAL_SUBSCRIPTIONS));
 	json_object_set_new(sst, "estimatedHashrate", json_real(vardata.STRATUM_HASHRATE_ESTIMATE));
+	
+	json_t *sv2 = json_object();
+	json_object_set_new(sv2, "listenPort", json_integer(datum_config.stratum_v2_listen_port));
+	json_object_set_new(sv2, "authorityPubKey", json_string(datum_sv2_authority_pubkey_base58()));
+	json_object_set_new(sv2, "activeThreads", json_integer(vardata.STRATUM_V2_ACTIVE_THREADS));
+	json_object_set_new(sv2, "totalConnections", json_integer(vardata.STRATUM_V2_TOTAL_CONNECTIONS));
+	json_object_set_new(sv2, "openChannels", json_integer(vardata.STRATUM_V2_TOTAL_CHANNELS));
+	json_object_set_new(sv2, "estimatedHashrate", json_real(vardata.STRATUM_V2_HASHRATE_ESTIMATE));
+	json_object_set_new(sst, "stratumV2", sv2);
 	
 	char *json_string = json_dumps(sst, JSON_INDENT(0));
 	json_decref(sst);

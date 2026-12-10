@@ -44,6 +44,8 @@
 #include <string.h>
 #include <microhttpd.h>
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <inttypes.h>
@@ -59,6 +61,7 @@
 #include "datum_stratum.h"
 #include "datum_sockets.h"
 #include "datum_protocol.h"
+#include "datum_sv2.h"
 
 #include "web_resources.h"
 
@@ -147,6 +150,94 @@ void datum_api_var_DATUM_POOL_DIFF(char *buffer, size_t buffer_size, const T_DAT
 void datum_api_var_DATUM_POOL_PUBKEY(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
 	snprintf(buffer, buffer_size, "%s", datum_config.datum_pool_pubkey);
 }
+static void datum_api_extract_request_host(struct MHD_Connection *connection, char *out, size_t out_sz) {
+	const char *host_hdr;
+	size_t len;
+	if (!out_sz) return;
+	out[0] = 0;
+	if (!connection) return;
+	host_hdr = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "Host");
+	if (!host_hdr || !host_hdr[0]) return;
+	if (host_hdr[0] == '[') {
+		const char *rb = strchr(host_hdr, ']');
+		len = rb ? (size_t)(rb - host_hdr + 1) : strlen(host_hdr);
+	} else {
+		const char *colon = strchr(host_hdr, ':');
+		len = colon ? (size_t)(colon - host_hdr) : strlen(host_hdr);
+	}
+	if (len >= out_sz) len = out_sz - 1;
+	memcpy(out, host_hdr, len);
+	out[len] = 0;
+}
+
+static void datum_api_resolve_display_host(const char *configured_addr, const T_DATUM_API_DASH_VARS *vardata, char *out, size_t out_sz) {
+	struct ifaddrs *ifaddr = NULL, *ifa;
+	const char *env_host;
+	if (!out_sz) return;
+	out[0] = 0;
+	if (configured_addr && configured_addr[0] && strcmp(configured_addr, "0.0.0.0") != 0 && strcmp(configured_addr, "::") != 0) {
+		snprintf(out, out_sz, "%s", configured_addr);
+		return;
+	}
+	if (vardata && vardata->request_host[0] &&
+	    strcmp(vardata->request_host, "localhost") != 0 &&
+	    strcmp(vardata->request_host, "127.0.0.1") != 0 &&
+	    strcmp(vardata->request_host, "[::1]") != 0 &&
+	    strcmp(vardata->request_host, "0.0.0.0") != 0) {
+		snprintf(out, out_sz, "%s", vardata->request_host);
+		return;
+	}
+	env_host = getenv("DATUM_HOST_IP");
+	if (env_host && env_host[0]) {
+		snprintf(out, out_sz, "%s", env_host);
+		return;
+	}
+	if (getifaddrs(&ifaddr) == 0) {
+		for (ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
+			if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+			if (!(ifa->ifa_flags & IFF_UP) || (ifa->ifa_flags & IFF_LOOPBACK)) continue;
+			const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+			uint32_t ip = ntohl(sin->sin_addr.s_addr);
+			// Skip loopback (127.0.0.0/8) and default Docker bridge range (172.16.0.0/12)
+			if ((ip >> 24) == 127 || (ip & 0xfff00000u) == 0xac100000u) continue;
+			if (inet_ntop(AF_INET, &sin->sin_addr, out, (socklen_t)out_sz)) {
+				break;
+			}
+		}
+		freeifaddrs(ifaddr);
+		if (out[0]) return;
+	}
+	snprintf(out, out_sz, "%s", (vardata && vardata->request_host[0]) ? vardata->request_host : "<GATEWAY_LAN_IP>");
+}
+
+// The host part of an endpoint URI, HTML-escaped and always terminated
+// within out: strncpy_html_escape() leaves no terminator when the escaped
+// text fills the buffer, which a long enough Host header does.  An IPv6
+// literal gets the brackets a URI needs ("[::1]:23334", not "::1:23334");
+// a Host header keeps the ones it came with.
+static void datum_api_endpoint_host(const char *configured_addr, const T_DATUM_API_DASH_VARS *vardata, char *out, size_t out_sz) {
+	char host[256], bracketed[260];
+	const char *h = host;
+	size_t n;
+	
+	datum_api_resolve_display_host(configured_addr, vardata, host, sizeof(host));
+	if (host[0] != '[' && strchr(host, ':')) {
+		snprintf(bracketed, sizeof(bracketed), "[%s]", host);
+		h = bracketed;
+	}
+	n = strncpy_html_escape(out, h, out_sz - 1);
+	out[n] = 0;
+}
+
+void datum_api_var_STRATUM_V1_ENDPOINT(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
+	char esc_host[256];
+	if (datum_config.stratum_v1_listen_port <= 0) {
+		snprintf(buffer, buffer_size, "Disabled");
+		return;
+	}
+	datum_api_endpoint_host(datum_config.stratum_v1_listen_addr, vardata, esc_host, sizeof(esc_host));
+	snprintf(buffer, buffer_size, "stratum+tcp://%s:%d", esc_host, datum_config.stratum_v1_listen_port);
+}
 void datum_api_var_STRATUM_ACTIVE_THREADS(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
 	snprintf(buffer, buffer_size, "%d", vardata->STRATUM_ACTIVE_THREADS);
 }
@@ -158,6 +249,48 @@ void datum_api_var_STRATUM_TOTAL_SUBSCRIPTIONS(char *buffer, size_t buffer_size,
 }
 void datum_api_var_STRATUM_HASHRATE_ESTIMATE(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
 	snprintf(buffer, buffer_size, "%.2f Th/sec", vardata->STRATUM_HASHRATE_ESTIMATE);
+}
+void datum_api_var_STRATUM_V2_ENDPOINT(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
+	char esc_host[256];
+	const char *k;
+	if (!datum_config.stratum_v2_listen_port) {
+		snprintf(buffer, buffer_size, "Disabled");
+		return;
+	}
+	if (!global_sv2_app) {
+		snprintf(buffer, buffer_size, "Starting");
+		return;
+	}
+	datum_api_endpoint_host(datum_config.stratum_v2_listen_addr, vardata, esc_host, sizeof(esc_host));
+	k = datum_sv2_authority_pubkey_base58();
+	if (k && k[0]) {
+		snprintf(buffer, buffer_size, "stratum2+tcp://%s:%d/%s", esc_host, datum_config.stratum_v2_listen_port, k);
+	} else {
+		snprintf(buffer, buffer_size, "stratum2+tcp://%s:%d", esc_host, datum_config.stratum_v2_listen_port);
+	}
+}
+static bool datum_api_default_sv2_tab(const T_DATUM_API_DASH_VARS *vardata) {
+	if (!datum_config.stratum_v2_listen_port) return false;
+	if (datum_config.stratum_v1_listen_port <= 0) return true;
+	return (vardata->STRATUM_V2_TOTAL_CHANNELS > 0 && vardata->STRATUM_TOTAL_SUBSCRIPTIONS == 0);
+}
+void datum_api_var_SV1_TAB_CHECKED(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
+	snprintf(buffer, buffer_size, "%s", datum_api_default_sv2_tab(vardata) ? "" : "checked");
+}
+void datum_api_var_SV2_TAB_CHECKED(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
+	snprintf(buffer, buffer_size, "%s", datum_api_default_sv2_tab(vardata) ? "checked" : "");
+}
+void datum_api_var_STRATUM_V2_ACTIVE_THREADS(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
+	snprintf(buffer, buffer_size, "%d", vardata->STRATUM_V2_ACTIVE_THREADS);
+}
+void datum_api_var_STRATUM_V2_TOTAL_CONNECTIONS(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
+	snprintf(buffer, buffer_size, "%d", vardata->STRATUM_V2_TOTAL_CONNECTIONS);
+}
+void datum_api_var_STRATUM_V2_TOTAL_CHANNELS(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
+	snprintf(buffer, buffer_size, "%d", vardata->STRATUM_V2_TOTAL_CHANNELS);
+}
+void datum_api_var_STRATUM_V2_HASHRATE_ESTIMATE(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
+	snprintf(buffer, buffer_size, "%.2f Th/sec", vardata->STRATUM_V2_HASHRATE_ESTIMATE);
 }
 void datum_api_var_DATUM_PROCESS_UPTIME(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
 	uint64_t uptime_seconds = get_process_uptime_seconds();
@@ -241,10 +374,19 @@ DATUM_API_VarEntry var_entries[] = {
 	{"DATUM_POOL_PUBKEY", datum_api_var_DATUM_POOL_PUBKEY},
 	{"DATUM_PROCESS_UPTIME", datum_api_var_DATUM_PROCESS_UPTIME},
 	
+	{"STRATUM_V1_ENDPOINT", datum_api_var_STRATUM_V1_ENDPOINT},
 	{"STRATUM_ACTIVE_THREADS", datum_api_var_STRATUM_ACTIVE_THREADS},
 	{"STRATUM_TOTAL_CONNECTIONS", datum_api_var_STRATUM_TOTAL_CONNECTIONS},
 	{"STRATUM_TOTAL_SUBSCRIPTIONS", datum_api_var_STRATUM_TOTAL_SUBSCRIPTIONS},
 	{"STRATUM_HASHRATE_ESTIMATE", datum_api_var_STRATUM_HASHRATE_ESTIMATE},
+	
+	{"SV1_TAB_CHECKED", datum_api_var_SV1_TAB_CHECKED},
+	{"SV2_TAB_CHECKED", datum_api_var_SV2_TAB_CHECKED},
+	{"STRATUM_V2_ENDPOINT", datum_api_var_STRATUM_V2_ENDPOINT},
+	{"STRATUM_V2_ACTIVE_THREADS", datum_api_var_STRATUM_V2_ACTIVE_THREADS},
+	{"STRATUM_V2_TOTAL_CONNECTIONS", datum_api_var_STRATUM_V2_TOTAL_CONNECTIONS},
+	{"STRATUM_V2_TOTAL_CHANNELS", datum_api_var_STRATUM_V2_TOTAL_CHANNELS},
+	{"STRATUM_V2_HASHRATE_ESTIMATE", datum_api_var_STRATUM_V2_HASHRATE_ESTIMATE},
 	
 	{"STRATUM_JOB_INFO", datum_api_var_STRATUM_JOB_INFO},
 	{"STRATUM_JOB_BLOCK_HEIGHT", datum_api_var_STRATUM_JOB_BLOCK_HEIGHT},
@@ -284,7 +426,7 @@ size_t datum_api_fill_var(const char * const var_start, const size_t var_name_le
 	}
 	
 	// Skip running STRATUM_JOB functions if there's no sjob
-	if (var_start[8] == 'J' && !vardata->sjob) {
+	if (var_name_len > 12 && strncmp(var_start, "STRATUM_JOB_", 12) == 0 && !vardata->sjob) {
 		// Leave blank for now
 		return 0;
 	}
@@ -611,24 +753,55 @@ static int datum_api_asset(struct MHD_Connection * const connection, const char 
 	return ret;
 }
 
-void datum_api_cmd_empty_thread(int tid) {
-	if (global_stratum_app && (tid >= 0) && (tid < global_stratum_app->max_threads)) {
-		DLOG_WARN("API Request to empty stratum thread %d!", tid);
-		global_stratum_app->datum_threads[tid].empty_request = true;
+// The V1 and V2 servers are separate socket apps with their own thread and
+// client indices; commands name the app with a "v2" flag (JSON) or a 'v'
+// prefix (form values).
+static T_DATUM_SOCKET_APP *datum_api_app_for(bool v2) {
+	return v2 ? global_sv2_app : global_stratum_app;
+}
+
+T_DATUM_MINER_DATA *datum_api_next_miner(const T_DATUM_SOCKET_APP *app, T_DATUM_CLIENT_DATA *c, int *pos) {
+	T_DATUM_MINER_DATA *m;
+	if (*pos < 0) return NULL;
+	if (app == global_sv2_app) {
+		const bool first = (*pos == 0);
+		m = datum_sv2_client_next_channel(c, pos);
+		if (m || !first) return m;
+	} else if (*pos) {
+		return NULL;
+	}
+	*pos = -1;
+	return (T_DATUM_MINER_DATA *)c->app_client_data;
+}
+
+void datum_api_cmd_empty_thread(bool v2, int tid) {
+	T_DATUM_SOCKET_APP * const app = datum_api_app_for(v2);
+	if (app && (tid >= 0) && (tid < app->max_threads)) {
+		DLOG_WARN("API Request to empty stratum%s thread %d!", v2 ? " v2" : "", tid);
+		app->datum_threads[tid].empty_request = true;
 	}
 }
 
-void datum_api_cmd_kill_client(int tid, int cid) {
-	if (global_stratum_app && (tid >= 0) && (tid < global_stratum_app->max_threads)) {
-		if ((cid >= 0) && (cid < global_stratum_app->max_clients_thread)) {
-			DLOG_WARN("API Request to disconnect stratum client %d/%d!", tid, cid);
-			global_stratum_app->datum_threads[tid].client_data[cid].kill_request = true;
-			global_stratum_app->datum_threads[tid].has_client_kill_request = true;
+void datum_api_cmd_kill_client(bool v2, int tid, int cid) {
+	T_DATUM_SOCKET_APP * const app = datum_api_app_for(v2);
+	if (app && (tid >= 0) && (tid < app->max_threads)) {
+		if ((cid >= 0) && (cid < app->max_clients_thread)) {
+			DLOG_WARN("API Request to disconnect stratum%s client %d/%d!", v2 ? " v2" : "", tid, cid);
+			app->datum_threads[tid].client_data[cid].kill_request = true;
+			app->datum_threads[tid].has_client_kill_request = true;
 		}
 	}
 }
 
-void datum_api_cmd_kill_client2(const char * const data, const size_t size, const char ** const redirect_p) {
+void datum_api_cmd_kill_client2(const char *data, size_t size, const char ** const redirect_p) {
+	bool v2 = false;
+	if (size && data[0] == 'v') {
+		v2 = true;
+		data++;
+		size--;
+	}
+	T_DATUM_SOCKET_APP * const app = datum_api_app_for(v2);
+	if (!app) return;
 	const char * const end = &data[size];
 	const char *underscore_pos = memchr(data, '_', size);
 	if (!underscore_pos) return;
@@ -642,7 +815,7 @@ void datum_api_cmd_kill_client2(const char * const data, const size_t size, cons
 	// Valid input; unconditionally redirect back to clients dashboard
 	*redirect_p = "/clients";
 	
-	if (tid < 0 || tid >= global_stratum_app->max_threads || cid < 0 || cid >= global_stratum_app->max_clients_thread) {
+	if (tid < 0 || tid >= app->max_threads || cid < 0 || cid >= app->max_clients_thread) {
 		return;
 	}
 	
@@ -652,7 +825,7 @@ void datum_api_cmd_kill_client2(const char * const data, const size_t size, cons
 		underscore_pos = memchr(p, '_', end - p);
 		if (!underscore_pos) underscore_pos = end;
 		const uint64_t connect_tsms = datum_atoi_strict_u64(p, underscore_pos - p);
-		const T_DATUM_MINER_DATA * const m = global_stratum_app->datum_threads[tid].client_data[cid].app_client_data;
+		const T_DATUM_MINER_DATA * const m = app->datum_threads[tid].client_data[cid].app_client_data;
 		if (connect_tsms != m->connect_tsms) {
 			DLOG_WARN("API Request to disconnect FORMER stratum client %d/%d (ignored; connect tsms req=%lu vs cur=%lu)", tid, cid, (unsigned long)connect_tsms, (unsigned long)m->connect_tsms);
 			return;
@@ -664,7 +837,7 @@ void datum_api_cmd_kill_client2(const char * const data, const size_t size, cons
 			return;
 		}
 	}
-	datum_api_cmd_kill_client(tid, cid);
+	datum_api_cmd_kill_client(v2, tid, cid);
 }
 
 int datum_api_cmd(struct MHD_Connection *connection, char *post, int len) {
@@ -695,9 +868,10 @@ int datum_api_cmd(struct MHD_Connection *connection, char *post, int len) {
 						switch(cstr[0]) {
 							case 'e': {
 								if (!strcmp(cstr,"empty_thread")) {
+									const bool v2 = json_is_true(json_object_get(root, "v2"));
 									param = json_object_get(root, "tid");
 									if (json_is_integer(param)) {
-										datum_api_cmd_empty_thread(json_integer_value(param));
+										datum_api_cmd_empty_thread(v2, json_integer_value(param));
 									}
 									break;
 								}
@@ -705,13 +879,14 @@ int datum_api_cmd(struct MHD_Connection *connection, char *post, int len) {
 							}
 							case 'k': {
 								if (!strcmp(cstr,"kill_client")) {
+									const bool v2 = json_is_true(json_object_get(root, "v2"));
 									param = json_object_get(root, "tid");
 									if (json_is_integer(param)) {
 										tid = json_integer_value(param);
 										param = json_object_get(root, "cid");
 										if (json_is_integer(param)) {
 											cid = json_integer_value(param);
-											datum_api_cmd_kill_client(tid,cid);
+											datum_api_cmd_kill_client(v2,tid,cid);
 										}
 									}
 									break;
@@ -741,9 +916,17 @@ int datum_api_cmd(struct MHD_Connection *connection, char *post, int len) {
 			
 			// param set for "empty_thread" above
 			if (param) {
-				tid = datum_atoi_strict(json_string_value(param), json_string_length(param));
+				const char *s = json_string_value(param);
+				size_t n = json_string_length(param);
+				bool v2 = false;
+				if (n && s[0] == 'v') {
+					v2 = true;
+					s++;
+					n--;
+				}
+				tid = datum_atoi_strict(s, n);
 				if (tid != -1) {
-					datum_api_cmd_empty_thread(tid);
+					datum_api_cmd_empty_thread(v2, tid);
 					redirect = "/threads";
 				}
 			}
@@ -822,9 +1005,16 @@ struct MHD_Response *datum_api_thread_dashboard_inner(const bool have_admin) {
 	double thr = 0.0;
 	int subs,conns;
 	
-	const int max_threads = global_stratum_app ? global_stratum_app->max_threads : 0;
+	T_DATUM_SOCKET_APP *app;
+	int a, pos;
+	const int max_threads = (global_stratum_app ? global_stratum_app->max_threads : 0) + (global_sv2_app ? global_sv2_app->max_threads : 0);
+	T_DATUM_API_DASH_VARS vardata;
+	// the connection counts, and the Status page's default tab
+	memset(&vardata, 0, sizeof(vardata));
+	datum_api_dash_stats(&vardata);
+	const bool default_sv2 = datum_api_default_sv2_tab(&vardata);
 	
-	max_sz = www_threads_top_html_sz + www_foot_html_sz + (max_threads * 512) + 2048; // approximate max size of each row
+	max_sz = www_threads_top_html_sz + www_foot_html_sz + (max_threads * 512) + 4096; // approximate max size of each row
 	output = calloc(max_sz+16,1);
 	if (!output) {
 		return datum_api_create_empty_mhd_response();
@@ -836,40 +1026,48 @@ struct MHD_Response *datum_api_thread_dashboard_inner(const bool have_admin) {
 	if (have_admin) {
 		sz += snprintf(&output[sz], max_sz-1-sz, "<form action='/cmd' method='post'><input type='hidden' name='csrf' value='%s' />", datum_config.api_csrf_token);
 	}
-	sz += snprintf(&output[sz], max_sz-1-sz, "<TABLE><TR><TD><U>TID</U></TD>  <TD><U>Connection Count</U></TD>  <TD><U>Sub Count</U></TD> <TD><U>Approx. Hashrate</U></TD> <TD><U>Command</U></TD></TR>");
-	for (j = 0; j < max_threads; ++j) {
-		thr = 0.0;
-		subs = 0;
-		conns = 0;
-		
-		for(ii=0;ii<global_stratum_app->max_clients_thread;ii++) {
-			if (global_stratum_app->datum_threads[j].client_data[ii].fd > 0) {
-				conns++;
-				m = (T_DATUM_MINER_DATA *)global_stratum_app->datum_threads[j].client_data[ii].app_client_data;
-				if (m->subscribed) {
-					subs++;
-					astat = m->stats.active_index?0:1; // inverted
-					hr = 0.0;
-					if ((m->stats.last_swap_ms > 0) && (m->stats.diff_accepted[astat] > 0)) {
-						hr = ((double)m->stats.diff_accepted[astat] / (double)((double)m->stats.last_swap_ms/1000.0)) * 0.004294967296; // Th/sec based on shares/sec
+	sz += snprintf(&output[sz], max_sz-1-sz, "<div class=\"stratum-tabs\"><input type=\"radio\" name=\"threads_tab\" id=\"tab_sv1\" %s><input type=\"radio\" name=\"threads_tab\" id=\"tab_sv2\" %s><div class=\"stratum-tab-bar\"><label for=\"tab_sv1\">SV1 (%d)</label><label for=\"tab_sv2\">SV2 (%d)</label></div>", default_sv2 ? "" : "checked", default_sv2 ? "checked" : "", vardata.STRATUM_TOTAL_CONNECTIONS, vardata.STRATUM_V2_TOTAL_CONNECTIONS);
+	for (a = 0; a < 2; ++a) {
+		app = a ? global_sv2_app : global_stratum_app;
+		sz += snprintf(&output[sz], max_sz-1-sz, "<div class=\"stratum-tab-panel\" id=\"panel_%s\"><TABLE><TR><TD><U>TID</U></TD>  <TD><U>Connection Count</U></TD>  <TD><U>%s</U></TD> <TD><U>Approx. Hashrate</U></TD> <TD><U>Command</U></TD></TR>", a ? "sv2" : "sv1", a ? "Open Channels" : "Sub Count");
+		if (app) {
+			for (j = 0; j < app->max_threads; ++j) {
+				thr = 0.0;
+				subs = 0;
+				conns = 0;
+				
+				for(ii=0;ii<app->max_clients_thread;ii++) {
+					if (app->datum_threads[j].client_data[ii].fd > 0) {
+						conns++;
+						// an SV2 connection counts each open channel as a subscription
+						for (pos = 0; (m = datum_api_next_miner(app, &app->datum_threads[j].client_data[ii], &pos)) != NULL;) {
+							if (!m->subscribed) continue;
+							subs++;
+							astat = m->stats.active_index?0:1; // inverted
+							hr = 0.0;
+							if ((m->stats.last_swap_ms > 0) && (m->stats.diff_accepted[astat] > 0)) {
+								hr = ((double)m->stats.diff_accepted[astat] / (double)((double)m->stats.last_swap_ms/1000.0)) * 0.004294967296; // Th/sec based on shares/sec
+							}
+							if (((double)(tsms - m->stats.last_swap_tsms)/1000.0) < 180.0) {
+								thr += hr;
+							}
+						}
 					}
-					if (((double)(tsms - m->stats.last_swap_tsms)/1000.0) < 180.0) {
-						thr += hr;
+				}
+				if (conns) {
+					sz += snprintf(&output[sz], max_sz-1-sz, "<TR><TD>%d</TD>  <TD>%d</TD>  <TD>%d</TD> <TD>%.2f Th/s</TD><TD><button ", j, conns, subs, thr);
+					if (have_admin) {
+						sz += snprintf(&output[sz], max_sz-1-sz, "name='empty_thread' value='%s%d' onclick=\"sendPostRequest('/cmd', {cmd:'empty_thread',tid:%d,v2:%s}); return false;\"", a ? "v" : "", j, j, a ? "true" : "false");
+					} else {
+						sz += snprintf(&output[sz], max_sz-1-sz, "disabled");
 					}
+					sz += snprintf(&output[sz], max_sz-1-sz, ">Disconnect All</button></TD></TR>");
 				}
 			}
 		}
-		if (conns) {
-			sz += snprintf(&output[sz], max_sz-1-sz, "<TR><TD>%d</TD>  <TD>%d</TD>  <TD>%d</TD> <TD>%.2f Th/s</TD><TD><button ", j, conns, subs, thr);
-			if (have_admin) {
-				sz += snprintf(&output[sz], max_sz-1-sz, "name='empty_thread' value='%d' onclick=\"sendPostRequest('/cmd', {cmd:'empty_thread',tid:%d}); return false;\"", j, j);
-			} else {
-				sz += snprintf(&output[sz], max_sz-1-sz, "disabled");
-			}
-			sz += snprintf(&output[sz], max_sz-1-sz, ">Disconnect All</button></TD></TR>");
-		}
+		sz += snprintf(&output[sz], max_sz-1-sz, "</TABLE></div>");
 	}
-	sz += snprintf(&output[sz], max_sz-1-sz, "</TABLE>");
+	sz += snprintf(&output[sz], max_sz-1-sz, "</div>");
 	if (have_admin) {
 		sz += snprintf(&output[sz], max_sz-1-sz, "</form><script>");
 		sz += snprintf(&output[sz], max_sz-1-sz, www_assets_post_js, datum_config.api_csrf_token);
@@ -914,14 +1112,39 @@ int datum_api_client_dashboard(struct MHD_Connection *connection) {
 		return MHD_YES;
 	}
 	
-	const int max_threads = global_stratum_app ? global_stratum_app->max_threads : 0;
+	T_DATUM_SOCKET_APP *app;
+	int a, pos;
+	int v1_conns = 0, sv2_conns = 0, sv2_channels = 0, sv2_rows = 0;
+	T_DATUM_API_DASH_VARS vardata;
 	
-	for (i = 0; i < max_threads; ++i) {
-		connected_clients+=global_stratum_app->datum_threads[i].connected_clients;
+	if (global_stratum_app) {
+		for (i = 0; i < global_stratum_app->max_threads; ++i) {
+			v1_conns += global_stratum_app->datum_threads[i].connected_clients;
+		}
 	}
+	if (global_sv2_app) {
+		for (i = 0; i < global_sv2_app->max_threads; ++i) {
+			sv2_conns += global_sv2_app->datum_threads[i].connected_clients;
+		}
+		sv2_channels = datum_sv2_global_client_count();
+		// the SV2 tab counts its rows, as the SV1 tab does
+		for (j = 0; j < global_sv2_app->max_threads; ++j) {
+			for (ii = 0; ii < global_sv2_app->max_clients_thread; ++ii) {
+				if (global_sv2_app->datum_threads[j].client_data[ii].fd > 0) {
+					for (pos = 0; datum_api_next_miner(global_sv2_app, &global_sv2_app->datum_threads[j].client_data[ii], &pos) != NULL;) sv2_rows++;
+				}
+			}
+		}
+	}
+	// an SV2 connection has a row per open channel, and one if it has none
+	connected_clients = v1_conns + sv2_conns + sv2_channels;
+	// the Status page's default tab
+	memset(&vardata, 0, sizeof(vardata));
+	datum_api_dash_stats(&vardata);
+	const bool default_sv2 = datum_api_default_sv2_tab(&vardata);
 	
 	// Worst-case escaped row ~1146 (user) + ~508 (ua) + cells; 3072 B/row + slack.
-	max_sz = www_clients_top_html_sz + www_foot_html_sz + ((size_t)connected_clients * 3072) + 4096;
+	max_sz = www_clients_top_html_sz + www_foot_html_sz + ((size_t)connected_clients * 3072) + 8192;
 	output = calloc(max_sz + 16, 1);
 	if (!output) {
 		return MHD_NO;
@@ -930,71 +1153,86 @@ int datum_api_client_dashboard(struct MHD_Connection *connection) {
 	tsms = current_time_millis();
 	
 	sz = datum_buf_append_snprintf(output, max_sz, 0, "%s", www_clients_top_html);
-	sz = datum_buf_append_snprintf(output, max_sz, sz, "<form action='/cmd' method='post'><input type='hidden' name='csrf' value='%s' /><TABLE><TR><TD><U>TID/CID</U></TD>  <TD><U>RemHost</U></TD>  <TD><U>Auth Username</U></TD> <TD><U>Subbed</U></TD> <TD><U>Last Accepted</U></TD> <TD><U>VDiff</U></TD> <TD><U>DiffA (A)</U></TD> <TD><U>DiffR (R)</U></TD> <TD><U>Hashrate (age)</U></TD> <TD><U>Coinbase</U></TD> <TD><U>UserAgent</U> </TD><TD><U>Command</U></TD></TR>", datum_config.api_csrf_token);
+	sz = datum_buf_append_snprintf(output, max_sz, sz, "<form action='/cmd' method='post'><input type='hidden' name='csrf' value='%s' />", datum_config.api_csrf_token);
+	sz = datum_buf_append_snprintf(output, max_sz, sz, "<div class=\"stratum-tabs\"><input type=\"radio\" name=\"clients_tab\" id=\"tab_sv1\" %s><input type=\"radio\" name=\"clients_tab\" id=\"tab_sv2\" %s><div class=\"stratum-tab-bar\"><label for=\"tab_sv1\">SV1 (%d)</label><label for=\"tab_sv2\">SV2 (%d)</label></div>", default_sv2 ? "" : "checked", default_sv2 ? "checked" : "", v1_conns, sv2_rows);
 	
-	for (j = 0; j < max_threads; ++j) {
-		for(ii=0;ii<global_stratum_app->max_clients_thread;ii++) {
-			if (global_stratum_app->datum_threads[j].client_data[ii].fd > 0) {
-				m = (T_DATUM_MINER_DATA *)global_stratum_app->datum_threads[j].client_data[ii].app_client_data;
-				sz = datum_buf_append_snprintf(output, max_sz, sz, "<TR><TD>%d/%d</TD>", j,ii);
-				
-				sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%s</TD>", global_stratum_app->datum_threads[j].client_data[ii].rem_host);
-				
-				sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>");
-				sz = datum_buf_append_html_escape(output, max_sz, sz, m->last_auth_username);
-				sz = datum_buf_append_snprintf(output, max_sz, sz, "</TD>");
-				
-				if (m->subscribed) {
-					sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD> <span style=\"font-family: monospace;\">%4.4x</span> %.1fs</TD>", m->sid, (double)(tsms - m->subscribe_tsms)/1000.0);
-					
-					if (m->stats.last_share_tsms) {
-						sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%.1fs</TD>", (double)(tsms - m->stats.last_share_tsms)/1000.0);
-					} else {
-						sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>N/A</TD>");
+	for (a = 0; a < 2; ++a) {
+		app = a ? global_sv2_app : global_stratum_app;
+		thr = 0.0;
+		sz = datum_buf_append_snprintf(output, max_sz, sz, "<div class=\"stratum-tab-panel\" id=\"panel_%s\"><TABLE><TR><TD><U>TID/CID</U></TD>  <TD><U>RemHost</U></TD>  <TD><U>Auth Username</U></TD> <TD><U>%s</U></TD> <TD><U>Last Accepted</U></TD> <TD><U>VDiff</U></TD> <TD><U>DiffA (A)</U></TD> <TD><U>DiffR (R)</U></TD> <TD><U>Hashrate (age)</U></TD> <TD><U>Coinbase</U></TD> <TD><U>UserAgent</U> </TD><TD><U>Command</U></TD></TR>", a ? "sv2" : "sv1", a ? "Channel" : "Subbed");
+		if (app) {
+			for (j = 0; j < app->max_threads; ++j) {
+				for(ii=0;ii<app->max_clients_thread;ii++) {
+					if (app->datum_threads[j].client_data[ii].fd > 0) {
+						for (pos = 0; (m = datum_api_next_miner(app, &app->datum_threads[j].client_data[ii], &pos)) != NULL;) {
+							sz = datum_buf_append_snprintf(output, max_sz, sz, "<TR><TD>%d/%d</TD>", j,ii);
+							
+							sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%s</TD>", app->datum_threads[j].client_data[ii].rem_host);
+							
+							sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>");
+							sz = datum_buf_append_html_escape(output, max_sz, sz, m->last_auth_username);
+							sz = datum_buf_append_snprintf(output, max_sz, sz, "</TD>");
+							
+							if (m->subscribed) {
+								if (a) {
+									const T_DATUM_SV2_CHANNEL *ch = (const T_DATUM_SV2_CHANNEL *)m;
+									sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%s <span style=\"font-family: monospace;\">%08x</span> %.1fs</TD>", ch->extended ? "ext" : "std", ch->channel_id, (double)(tsms - m->subscribe_tsms)/1000.0);
+								} else {
+									sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD> <span style=\"font-family: monospace;\">%4.4x</span> %.1fs</TD>", m->sid, (double)(tsms - m->subscribe_tsms)/1000.0);
+								}
+								
+								if (m->stats.last_share_tsms) {
+									sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%.1fs</TD>", (double)(tsms - m->stats.last_share_tsms)/1000.0);
+								} else {
+									sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>N/A</TD>");
+								}
+								
+								sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%"PRIu64"</TD>", m->current_diff);
+								sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%"PRIu64" (%"PRIu64")</TD>", m->share_diff_accepted, m->share_count_accepted);
+								
+								hr = 0.0;
+								if (m->share_diff_accepted > 0) {
+									hr = ((double)m->share_diff_rejected / (double)(m->share_diff_accepted + m->share_diff_rejected))*100.0;
+								}
+								sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%"PRIu64" (%"PRIu64") %.2f%%</TD>", m->share_diff_rejected, m->share_count_rejected, hr);
+								
+								astat = m->stats.active_index?0:1; // inverted
+								hr = 0.0;
+								if ((m->stats.last_swap_ms > 0) && (m->stats.diff_accepted[astat] > 0)) {
+									hr = ((double)m->stats.diff_accepted[astat] / (double)((double)m->stats.last_swap_ms/1000.0)) * 0.004294967296; // Th/sec based on shares/sec
+								}
+								if (((double)(tsms - m->stats.last_swap_tsms)/1000.0) < 180.0) {
+									thr += hr;
+								}
+								if (m->share_diff_accepted > 0) {
+									sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%.2f Th/s (%.1fs)</TD>", hr, (double)(tsms - m->stats.last_swap_tsms)/1000.0);
+								} else {
+									sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>N/A</TD>");
+								}
+								
+								if (m->coinbase_selection < (sizeof(cbnames) / sizeof(cbnames[0]))) {
+									sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%s</TD>", cbnames[m->coinbase_selection]);
+								} else {
+									sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>Unknown</TD>");
+								}
+								
+								sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>");
+								sz = datum_buf_append_html_escape(output, max_sz, sz, m->useragent);
+								sz = datum_buf_append_snprintf(output, max_sz, sz, "</TD>");
+							} else {
+								sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD COLSPAN=\"8\">%s</TD>", a ? "No Open Channels" : "Not Subscribed");
+							}
+							
+							sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD><button name='kill_client' value='%s%d_%d_%lu_%lu' onclick=\"sendPostRequest('/cmd', {cmd:'kill_client',tid:%d,cid:%d,t:%lu,id:%lu,v2:%s}); return false;\">Kick</button></TD></TR>", a ? "v" : "", j, ii, (unsigned long)m->connect_tsms, (unsigned long)m->unique_id, j, ii, (unsigned long)m->connect_tsms, (unsigned long)m->unique_id, a ? "true" : "false");
+						}
 					}
-					
-					sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%"PRIu64"</TD>", m->current_diff);
-					sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%"PRIu64" (%"PRIu64")</TD>", m->share_diff_accepted, m->share_count_accepted);
-					
-					hr = 0.0;
-					if (m->share_diff_accepted > 0) {
-						hr = ((double)m->share_diff_rejected / (double)(m->share_diff_accepted + m->share_diff_rejected))*100.0;
-					}
-					sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%"PRIu64" (%"PRIu64") %.2f%%</TD>", m->share_diff_rejected, m->share_count_rejected, hr);
-					
-					astat = m->stats.active_index?0:1; // inverted
-					hr = 0.0;
-					if ((m->stats.last_swap_ms > 0) && (m->stats.diff_accepted[astat] > 0)) {
-						hr = ((double)m->stats.diff_accepted[astat] / (double)((double)m->stats.last_swap_ms/1000.0)) * 0.004294967296; // Th/sec based on shares/sec
-					}
-					if (((double)(tsms - m->stats.last_swap_tsms)/1000.0) < 180.0) {
-						thr += hr;
-					}
-					if (m->share_diff_accepted > 0) {
-						sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%.2f Th/s (%.1fs)</TD>", hr, (double)(tsms - m->stats.last_swap_tsms)/1000.0);
-					} else {
-						sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>N/A</TD>");
-					}
-					
-					if (m->coinbase_selection < (sizeof(cbnames) / sizeof(cbnames[0]))) {
-						sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%s</TD>", cbnames[m->coinbase_selection]);
-					} else {
-						sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>Unknown</TD>");
-					}
-					
-					sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>");
-					sz = datum_buf_append_html_escape(output, max_sz, sz, m->useragent);
-					sz = datum_buf_append_snprintf(output, max_sz, sz, "</TD>");
-				} else {
-					sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD COLSPAN=\"8\">Not Subscribed</TD>");
 				}
-				
-				sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD><button name='kill_client' value='%d_%d_%lu_%lu' onclick=\"sendPostRequest('/cmd', {cmd:'kill_client',tid:%d,cid:%d,t:%lu,id:%lu}); return false;\">Kick</button></TD></TR>", j, ii, (unsigned long)m->connect_tsms, (unsigned long)m->unique_id, j, ii, (unsigned long)m->connect_tsms, (unsigned long)m->unique_id);
 			}
 		}
+		sz = datum_buf_append_snprintf(output, max_sz, sz, "</TABLE><p class=\"table-footer\">Total active hashrate estimate: %.2f Th/s</p></div>", thr);
 	}
 	
-	sz = datum_buf_append_snprintf(output, max_sz, sz, "</TABLE></form><p class=\"table-footer\">Total active hashrate estimate: %.2f Th/s</p><script>", thr);
+	sz = datum_buf_append_snprintf(output, max_sz, sz, "</div></form><script>");
 	sz = datum_buf_append_snprintf(output, max_sz, sz, www_assets_post_js, datum_config.api_csrf_token);
 	sz = datum_buf_append_snprintf(output, max_sz, sz, "</script>%s", www_foot_html);
 	
@@ -1614,7 +1852,16 @@ void datum_api_dash_stats(T_DATUM_API_DASH_VARS *dashdata) {
 		dashdata->STRATUM_TOTAL_SUBSCRIPTIONS = 0;
 		dashdata->STRATUM_HASHRATE_ESTIMATE = 0.0;
 	}
-
+	
+	// SV2: the server's own counters, which read zero while it does not run
+	k = 0;
+	if (global_sv2_app) {
+		for(j=0;j<global_sv2_app->max_threads;j++) k+=global_sv2_app->datum_threads[j].connected_clients;
+	}
+	dashdata->STRATUM_V2_ACTIVE_THREADS = datum_sv2_active_threads();
+	dashdata->STRATUM_V2_TOTAL_CONNECTIONS = k;
+	dashdata->STRATUM_V2_TOTAL_CHANNELS = datum_sv2_global_client_count();
+	dashdata->STRATUM_V2_HASHRATE_ESTIMATE = datum_sv2_est_total_th_sec();
 }
 
 int datum_api_homepage(struct MHD_Connection *connection) {
@@ -1624,6 +1871,7 @@ int datum_api_homepage(struct MHD_Connection *connection) {
 	
 	memset(&vardata, 0, sizeof(T_DATUM_API_DASH_VARS));
 	
+	datum_api_extract_request_host(connection, vardata.request_host, sizeof(vardata.request_host));
 	datum_api_dash_stats(&vardata);
 	
 	output[0] = 0;

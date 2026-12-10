@@ -148,3 +148,51 @@ td:not(.label) {
 	text-align: center;
 	font-size: small;
 }
+
+.stratum-tabs input[type="radio"] {
+	display: none;
+}
+
+.stratum-tab-bar {
+	text-align: center;
+	margin-bottom: 14px;
+}
+
+.stratum-tab-bar label {
+	display: inline-block;
+	background-color: #444;
+	color: #3498db;
+	padding: 6px 18px;
+	margin: 0 4px;
+	border-radius: 5px;
+	cursor: pointer;
+	font-weight: bold;
+	transition: background-color 0.2s, color 0.2s;
+	user-select: none;
+}
+
+.stratum-tab-bar label:hover {
+	background-color: #012740;
+	color: white;
+}
+
+#tab_sv1:checked ~ .stratum-tab-bar label[for="tab_sv1"],
+#tab_sv2:checked ~ .stratum-tab-bar label[for="tab_sv2"] {
+	background-color: darkslategrey;
+	color: white;
+}
+
+.stratum-tab-panel {
+	display: none;
+	overflow-x: auto;
+}
+
+/* a card with tabs keeps to the window's width, so its tab bar stays in view on a phone */
+.table-container:has(.stratum-tabs) {
+	min-width: 0;
+}
+
+#tab_sv1:checked ~ #panel_sv1,
+#tab_sv2:checked ~ #panel_sv2 {
+	display: block;
+}
