@@ -916,6 +916,22 @@ const char *datum_stratum_mod_username(const char *username_s, char * const user
 	return username_buf;
 }
 
+void datum_stratum_format_log_username(char out[STRATUM_LOG_USERNAME_SIZE], const char *username) {
+	const size_t len = strnlen(username, STRATUM_MAX_USERNAME_LEN);
+	for (size_t i = 0; i < len; ++i) {
+		const unsigned char c = username[i];
+		if (c >= ' ' && c <= '~' && c != '\\') {
+			*out++ = c;
+		} else {
+			*out++ = '\\';
+			*out++ = 'x';
+			uchar_to_hex(out, c);
+			out += 2;
+		}
+	}
+	strcpy(out, username[len] ? "..." : "");
+}
+
 int client_mining_submit(T_DATUM_CLIENT_DATA *c, uint64_t id, json_t *params_obj) {
 	// {"params": ["username", "job", "extranonce2", "time", "nonce", "version"], "id": 1, "method": "mining.submit"}
 	// 0 = username
@@ -932,7 +948,6 @@ int client_mining_submit(T_DATUM_CLIENT_DATA *c, uint64_t id, json_t *params_obj
 		return 0;
 	}
 	
-	json_t *username;
 	json_t *job_id;
 	json_t *extranonce2;
 	json_t *ntime;
@@ -943,7 +958,6 @@ int client_mining_submit(T_DATUM_CLIENT_DATA *c, uint64_t id, json_t *params_obj
 	
 	const char *job_id_s;
 	const char *vroll_s;
-	const char *username_s;
 	char username_buf[0x100];
 	const char *extranonce2_s;
 	const char *ntime_s;
@@ -1228,15 +1242,10 @@ int client_mining_submit(T_DATUM_CLIENT_DATA *c, uint64_t id, json_t *params_obj
 		return 0;
 	}
 	
-	username = json_array_get(params_obj, 0);
-	if (!username) {
-		username_s = (const char *)"NULL";
-	} else {
-		username_s = json_string_value(username);
-		if (!username_s) {
-			username_s = (const char *)"NULL";
-		}
-	}
+	json_t *username = json_array_get(params_obj, 0);
+	const char *submitted_username = json_string_value(username);
+	if (!submitted_username) submitted_username = "NULL";
+	const char *username_s = submitted_username;
 	
 	if (datum_config.stratum_username_mod) {
 		const char * const tilde = strchr(username_s, '~');
@@ -1260,8 +1269,10 @@ int client_mining_submit(T_DATUM_CLIENT_DATA *c, uint64_t id, json_t *params_obj
 		for(i=0;i<32;i++) {
 			uchar_to_hex((char *)&new_notify_blockhash[(31-i)<<1], share_hash[i]);
 		}
+		char log_username[STRATUM_LOG_USERNAME_SIZE];
+		datum_stratum_format_log_username(log_username, submitted_username);
 		DLOG_WARN("************************************************************************************************");
-		DLOG_WARN("******** BLOCK FOUND - %s ********",new_notify_blockhash);
+		DLOG_WARN("******** BLOCK FOUND - %s by %s from %s ********", new_notify_blockhash, log_username, c->rem_host);
 		DLOG_WARN("************************************************************************************************");
 		
 		i = assembleBlockAndSubmit(block_header, full_cb_txn, cb->coinb1_len+12+cb->coinb2_len, job, m->sdata, new_notify_blockhash, empty_work);

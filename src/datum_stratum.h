@@ -48,6 +48,8 @@
 #endif
 
 #define MAX_STRATUM_JOBS 256
+#define STRATUM_MAX_USERNAME_LEN 191
+#define STRATUM_LOG_USERNAME_SIZE (4 * STRATUM_MAX_USERNAME_LEN + sizeof("..."))
 
 #define MAX_COINBASE_TYPES 6
 #define COINBASE_TYPE_TINY 0 // "empty", just pays pool
@@ -216,7 +218,7 @@ typedef struct {
 	uint64_t unique_id;
 	uint64_t connect_tsms;
 	char useragent[128];
-	char last_auth_username[192];
+	char last_auth_username[STRATUM_MAX_USERNAME_LEN + 1];
 	
 	bool extension_version_rolling;
 	uint32_t extension_version_rolling_mask;
@@ -266,6 +268,7 @@ extern pthread_rwlock_t stratum_global_job_ptr_lock;
 extern T_DATUM_STRATUM_JOB *global_cur_stratum_jobs[MAX_STRATUM_JOBS];
 
 const char *datum_stratum_mod_username(const char *username_s, char *username_buf, size_t username_buf_sz, uint16_t share_rnd, const char *modname, size_t modname_len);
+void datum_stratum_format_log_username(char out[STRATUM_LOG_USERNAME_SIZE], const char *username);
 
 int send_mining_notify(T_DATUM_CLIENT_DATA *c, bool clean, bool quickdiff, bool new_block);
 void update_stratum_job(T_DATUM_TEMPLATE_DATA *block_template, bool new_block, int job_state);
